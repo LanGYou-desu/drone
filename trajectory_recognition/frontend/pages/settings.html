@@ -1,41 +1,71 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-module="recognition">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>检测设置 — 鹰眼长空</title>
-    <script>
-    (function() {
-        var theme = localStorage.getItem('theme') || 'dark';
-        document.documentElement.setAttribute('data-theme', theme);
-    })();
-    </script>
+    {% include "appearance.html" %}
     <link rel="stylesheet" href="/static/css/main.css">
-    {% from "icons.html" import icon_drone, icon_settings, icon_moon, icon_sun, icon_antenna, icon_help, icon_camera_detect, icon_target_track, icon_brain, icon_save %}
+    {% from "icons.html" import icon_refresh, settings_link, settings_nav, section_header, icon_drone, icon_settings, icon_antenna, icon_help, icon_camera_detect, icon_target_track, icon_brain, icon_save %}
+    <script type="module" src="/static/js/common/layout.js"></script>
 </head>
-<body>
-    <nav class="navbar">
+<body data-page="preferences">
+    <nav class="navbar" aria-label="主导航">
         <span class="navbar-brand">{{ icon_drone() }} 鹰眼长空</span>
         <div class="navbar-links">
             <a href="/">{{ icon_camera_detect() }} 无人机检测</a>
             <a href="/history">{{ icon_target_track() }} 检测历史</a>
         </div>
         <div class="navbar-actions">
-            <a href="http://127.0.0.1:5000" title="重建分析">{{ icon_antenna() }} 分析</a>
-            <a href="http://127.0.0.1:5000/docs" title="帮助文档">{{ icon_help() }} 帮助</a>
-            <a href="/settings" class="active">{{ icon_settings() }} 设置</a>
+            <a href="http://127.0.0.1:5000" title="重建分析">{{ icon_antenna() }} <span class="nav-label">分析</span></a>
+            <a href="http://127.0.0.1:5000/docs" title="帮助文档">{{ icon_help() }} <span class="nav-label">帮助</span></a>
+            <a href="/settings" title="设置" class="active">{{ icon_settings() }} <span class="nav-label">设置</span></a>
         </div>
     </nav>
 
-    <div class="page" style="max-width:640px;margin:0 auto;">
+    <div class="page indexed-page settings-page">
         <div class="page-header">
             <h1>{{ icon_settings() }} 检测设置</h1>
-            <p>配置 YOLO 模型参数与检测行为</p>
+            {{ settings_link(5000, '分析设置') }}
+            <p>管理多平台流组、双目标定与 YOLO 检测参数</p>
+        </div>
+        {% set sections = {
+            'streamGroup': (icon_antenna, '多平台视频流组'),
+            'model': (icon_brain, '模型'),
+            'parameters': (icon_target_track, '检测参数'),
+            'platform': (icon_settings, '平台参数'),
+            'about': (icon_help, '关于')
+        } %}
+        {{ settings_nav(sections) }}
+
+        <div class="card" id="streamGroup">
+            {{ section_header(sections['streamGroup']) }}
+            <div class="group-heading">
+                <label for="groupRouting">网络流区分方式</label>
+                <select id="groupRouting">
+                    <option value="auto">自动识别（推荐）</option>
+                    <option value="endpoint">固定流地址</option>
+                    <option value="field">逐帧字段</option>
+                </select>
+            </div>
+            <p class="input-note" id="routingHint"></p>
+            <div class="device-scan">
+                <span id="cameraScanStatus" role="status">正在查找本机摄像头…</span>
+                <button type="button" class="btn btn-secondary btn-sm" id="scanCameras">{{ icon_refresh() }} 刷新设备</button>
+            </div>
+            <div id="streamProfileRows"></div>
+            <div class="group-footer">
+                <span>地址仅保存在本机。保存流组不会切换输入方式。</span>
+                <div class="btn-group">
+                    <a href="/" class="btn btn-secondary btn-sm">返回检测</a>
+                    <button class="btn btn-primary btn-sm" onclick="saveSection('streamGroup')" id="saveStreams" disabled>{{ icon_save() }} 保存流组</button>
+                </div>
+            </div>
         </div>
 
         {# ── 模型配置 ── #}
-        <div class="card" style="margin-bottom:16px;">
-            <div class="card-header"><h3>{{ icon_brain() }} 模型</h3></div>
+        <div class="card" id="model">
+            {{ section_header(sections['model']) }}
             <div class="form-group">
                 <label class="form-label">模型文件</label>
                 <select id="detModel" class="input">
@@ -63,8 +93,8 @@
         </div>
 
         {# ── 检测参数 ── #}
-        <div class="card" style="margin-bottom:16px;">
-            <div class="card-header"><h3>{{ icon_target_track() }} 检测参数</h3></div>
+        <div class="card" id="parameters">
+            {{ section_header(sections['parameters']) }}
             <div class="form-group">
                 <label class="form-label">置信度阈值: <span id="confLabel">0.50</span></label>
                 <input type="range" id="detConfidence" min="0.1" max="1.0" step="0.05" value="0.5" style="width:100%;">
@@ -96,31 +126,21 @@
                 <input type="text" id="detTargetClasses" class="input" placeholder="4,14">
                 <span style="font-size:0.7rem;color:var(--text-tertiary);">COCO: 4=airplane 14=bird 33=kite · 自定义drone模型填 0 · 留空=检测全部 · 双目测距优先匹配第一个类别</span>
             </div>
-            <div class="form-group" style="margin-bottom:0;">
-                <div class="toggle-row" onclick="toggleAutoSave()" style="padding:4px 0;">
-                    <div style="flex:1;">
-                        <div style="font-weight:600;font-size:0.88rem;color:var(--text-primary);">自动保存</div>
-                        <div style="font-size:0.72rem;color:var(--text-secondary);">检测完成后自动写入 data/fact/</div>
-                    </div>
-                    <div class="toggle-switch active" id="autoSaveSwitch"></div>
-                </div>
-            </div>
             <button class="btn btn-primary btn-sm" onclick="saveSection('detection')" style="margin-top:8px;">
                 {{ icon_save() }} 保存检测参数
             </button>
         </div>
 
         {# ── 平台参数（立体 + 空间位置合并）── #}
-        <div class="card" style="margin-bottom:16px;">
-            <div class="card-header"><h3>{{ icon_camera_detect() }} 平台参数</h3></div>
+        <div class="card" id="platform">
+            {{ section_header(sections['platform']) }}
             <p style="font-size:0.72rem;color:var(--text-tertiary);margin-bottom:8px;">双目标定 + 世界坐标位置，每平台独立设置</p>
             <div class="form-group">
                 <label class="form-label">选择平台</label>
                 <select id="platSelect" class="input" onchange="loadPlatformParams()">
-                    <option value="visible">可见光</option>
-                    <option value="infrared">红外</option>
-                    <option value="radar">雷达</option>
-                    <option value="self">自选</option>
+                    {% for pid in ['visible', 'infrared', 'radar', 'self'] %}
+                    <option value="{{ pid }}">{{ appearance.names[pid] }}</option>
+                    {% endfor %}
                 </select>
             </div>
             <div style="font-size:0.78rem;font-weight:600;color:var(--text-secondary);margin:8px 0 4px;">双目标定</div>
@@ -187,25 +207,8 @@
             </button>
         </div>
 
-        {# ── 外观 ── #}
-        <div class="card" style="margin-bottom:16px;">
-            <div class="card-header"><h3>外观</h3></div>
-            <div class="toggle-row" onclick="toggleTheme()">
-                <div style="display:flex;align-items:center;gap:12px;flex:1;">
-                    <span id="themeIcon" style="display:flex;align-items:center;color:var(--text-secondary);">
-                        {{ icon_moon('1.2em') }}
-                    </span>
-                    <div>
-                        <div style="font-weight:600;font-size:0.9rem;color:var(--text-primary);">主题模式</div>
-                        <div style="font-size:0.78rem;color:var(--text-secondary);" id="themeLabel">深色模式</div>
-                    </div>
-                </div>
-                <div class="toggle-switch" id="themeSwitch"></div>
-            </div>
-        </div>
-
-        <div class="card">
-            <div class="card-header"><h3>关于</h3></div>
+        <div class="card" id="about">
+            {{ section_header(sections['about']) }}
             <div style="font-size:0.85rem;color:var(--text-secondary);line-height:1.7;">
                 <p><strong>鹰眼长空 — 无人机检测</strong></p>
                 <p>基于 YOLO + 双目视觉的无人机检测与轨迹生成</p>

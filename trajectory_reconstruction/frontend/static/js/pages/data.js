@@ -4,38 +4,68 @@
  * 低耦合：通过 API 与后端交互，刷新即同步
  */
 import { toast } from '../common/toast.js';
-import { icon } from '../common/icons.js';
+
+async function loadVideoRecords() {
+    const box = document.getElementById('videoRecords');
+    if (!box) return;
+    try {
+        const response = await fetch('/api/video/records');
+        const data = await response.json();
+        if (!data.records?.length) { box.textContent = '暂无保存的视频轨迹'; return; }
+        box.replaceChildren();
+        for (const record of data.records) {
+            const row = document.createElement('div'); row.className = 'source-strip';
+            const label = document.createElement('span');
+            const name = window.platformNames[record.platform] || record.platform;
+            label.textContent = record.time + ' · ' + name + ' · 目标 #' + record.track;
+            const view = document.createElement('a'); view.className = 'btn btn-secondary btn-sm';
+            view.textContent = '载入总览'; view.href = '/api/video/select?source=record-' + encodeURIComponent(record.name) + '&next=/';
+            const download = document.createElement('a'); download.className = 'btn btn-ghost btn-sm';
+            download.textContent = '下载'; download.href = '/api/video/records/' + encodeURIComponent(record.name);
+            row.append(label, view, download); box.append(row);
+        }
+    } catch { box.textContent = '视频轨迹记录暂不可用'; }
+}
+loadVideoRecords();
+const timestamp = document.querySelector('#dataTimestamp time');
+const loaded = new Date();
+timestamp.dateTime = loaded.toISOString();
+timestamp.textContent = loaded.toLocaleTimeString('zh-CN', { hour12: false });
 
 // ---- 拖拽上传 ----
 const dropZone = document.getElementById('dropZone');
 const dataFile = document.getElementById('dataFile');
 const fileInfo = document.getElementById('fileInfo');
 
-if (dropZone) {
-    dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('drag-over'); });
-    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
-    dropZone.addEventListener('drop', (e) => {
-        e.preventDefault();
-        dropZone.classList.remove('drag-over');
-        if (e.dataTransfer.files.length > 0) {
-            const file = e.dataTransfer.files[0];
-            const dt = new DataTransfer();
-            dt.items.add(file);
-            dataFile.files = dt.files;
-            fileInfo.style.display = 'block';
-            fileInfo.innerHTML = `<span style="color:var(--green);">${icon('check')}</span> ${file.name} (${(file.size/1024).toFixed(1)} KB)`;
-            document.getElementById('uploadBtn').disabled = false;
-        }
-    });
+const upload = document.getElementById('uploadBtn');
+function displayFile() {
+    const file = dataFile.files[0];
+    const valid = file && file.size > 0 && /\.(dat|txt)$/i.test(file.name);
+    upload.disabled = !valid;
+    fileInfo.classList.toggle('invalid', Boolean(file && !valid));
+    fileInfo.textContent = !file ? '' : valid
+        ? file.name + ' · ' + (file.size / 1024).toFixed(1) + ' KB'
+        : '请选择非空的 DAT 或 TXT 文件';
+}
+dropZone.addEventListener('dragover', event => {
+    event.preventDefault();
+    dropZone.classList.add('drag-over');
+});
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+dropZone.addEventListener('drop', event => {
+    event.preventDefault();
+    dropZone.classList.remove('drag-over');
+    if (!event.dataTransfer.files.length) return;
+    dataFile.files = event.dataTransfer.files;
+    displayFile();
+});
+dataFile.addEventListener('change', displayFile);
 
-    dataFile.addEventListener('change', () => {
-        const file = dataFile.files[0];
-        if (file) {
-            fileInfo.style.display = 'block';
-            fileInfo.innerHTML = `<span style="color:var(--green);">${icon('check')}</span> ${file.name} (${(file.size/1024).toFixed(1)} KB)`;
-            document.getElementById('uploadBtn').disabled = false;
-        }
-    });
+// 导入、恢复或刷新成功后直接显示这批平台数据，避免仍显示上一次的回放。
+function showUpdatedPlatforms() {
+    document.cookie = 'trajectory_source=; Max-Age=0; Path=/; SameSite=Lax';
+    sessionStorage.clear();
+    setTimeout(() => location.reload(), 800);
 }
 
 // ---- 上传 ----
@@ -43,7 +73,7 @@ document.getElementById('uploadBtn').addEventListener('click', async () => {
     const file = document.getElementById('dataFile').files[0];
     if (!file) { toast.warning('请先选择文件'); return; }
     const btn = document.getElementById('uploadBtn');
-    btn.disabled = true; btn.textContent = '⏳ 上传中...';
+    btn.disabled = true; btn.textContent = '上传中...';
     try {
         const fd = new FormData();
         fd.append('file', file);
@@ -51,19 +81,20 @@ document.getElementById('uploadBtn').addEventListener('click', async () => {
         const resp = await fetch('/api/load_data', { method: 'POST', body: fd });
         const r = await resp.json();
         r.success ? toast.success(`已加载 ${r.name}`) : toast.error(r.error);
-        if (r.success) { sessionStorage.clear(); setTimeout(() => location.reload(), 800); }
+        if (r.success) showUpdatedPlatforms();
     } catch (e) { toast.error(e.message); }
     finally { btn.disabled = false; btn.textContent = '上传为自选平台'; }
 });
 
 // ---- 刷新 ----
 document.getElementById('refreshBtn').addEventListener('click', async () => {
+    if (!confirm('重新加载平台数据会清空自选轨迹与预测结果。继续吗？')) return;
     const btn = document.getElementById('refreshBtn');
     btn.disabled = true;
     try {
         const r = await (await fetch('/api/refresh_data', { method: 'POST' })).json();
-        r.success ? toast.success('已重置') : toast.error('重置失败');
-        if (r.success) { sessionStorage.clear(); setTimeout(() => location.reload(), 800); }
+        r.success ? toast.success('已重新加载') : toast.error('加载失败');
+        if (r.success) showUpdatedPlatforms();
     } catch (e) { toast.error(e.message); }
     finally { btn.disabled = false; }
 });
@@ -72,11 +103,11 @@ document.getElementById('refreshBtn').addEventListener('click', async () => {
 document.getElementById('clearAllBtn').addEventListener('click', async () => {
     if (!confirm('确认清理所有数据？数据会自动备份到 backup/。')) return;
     const btn = document.getElementById('clearAllBtn');
-    btn.disabled = true; btn.textContent = '⏳ 清理中...';
+    btn.disabled = true; btn.textContent = '清理中...';
     try {
         const r = await (await fetch('/api/clear_all_data', { method: 'POST' })).json();
         r.success ? toast.success('已清理并备份') : toast.error('清理失败');
-        if (r.success) { sessionStorage.clear(); setTimeout(() => location.reload(), 800); }
+        if (r.success) showUpdatedPlatforms();
     } catch (e) { toast.error(e.message); }
     finally { btn.disabled = false; btn.innerHTML = '<svg width="1em" height="1em" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:text-bottom;"><line x1="2" y1="3.5" x2="14" y2="3.5"/><line x1="5.5" y1="3.5" x2="5.5" y2="2"/><line x1="10.5" y1="3.5" x2="10.5" y2="2"/><rect x="3.5" y="4" width="9" height="10" rx="0.8"/><line x1="6.5" y1="6" x2="6.5" y2="12"/><line x1="9.5" y1="6" x2="9.5" y2="12"/></svg> 清理全部数据'; }
 });
@@ -84,7 +115,7 @@ document.getElementById('clearAllBtn').addEventListener('click', async () => {
 // ---- 手动备份 ----
 document.getElementById('createBackupBtn').addEventListener('click', async () => {
     const btn = document.getElementById('createBackupBtn');
-    btn.disabled = true; btn.textContent = '⏳ 备份中...';
+    btn.disabled = true; btn.textContent = '备份中...';
     try {
         const r = await (await fetch('/api/backup/create', { method: 'POST' })).json();
         r.success ? toast.success(r.message) : toast.error(r.error);
@@ -99,6 +130,7 @@ async function loadBackupList() {
     const list = document.getElementById('backupList');
     list.innerHTML = '<p style="color:var(--text-secondary);"><span class="spinner"></span> 加载中...</p>';
     selectedBackups.clear();
+    updateBackupFooter();
     try {
         const r = await (await fetch('/api/list_backups')).json();
         if (r.success && r.backups?.length) {
@@ -124,7 +156,14 @@ async function loadBackupList() {
                 // 信息区
                 const info = document.createElement('div');
                 info.style.cssText = 'flex:1;min-width:0;';
-                info.innerHTML = `<div class="backup-item-name">${b.method} · ${pts}</div><div class="backup-item-date">${b.timestamp} &nbsp;<span style="font-size:0.7rem;color:var(--text-secondary);">[${labelTag}]</span></div>`;
+                const title = document.createElement('div');
+                title.className = 'backup-item-name';
+                title.textContent = [b.method, pts].filter(Boolean).join(' · ');
+                const date = document.createElement('div');
+                date.className = 'backup-item-date';
+                date.textContent = b.timestamp + ' · ' + labelTag;
+                info.append(title, date);
+                cb.setAttribute('aria-label', title.textContent + ' ' + b.timestamp);
 
                 // 点击行切换选中
                 el.addEventListener('click', (ev) => {
@@ -143,6 +182,10 @@ async function loadBackupList() {
 }
 
 function updateBackupFooter() {
+    const select = document.getElementById('selectAllBtn');
+    const total = document.querySelectorAll('#backupList input').length;
+    select.disabled = !total;
+    select.textContent = total && total === selectedBackups.size ? '取消全选' : '全选';
     const btn = document.getElementById('deleteSelectedBtn');
     const restoreBtn = document.getElementById('restoreSelectedBtn');
     if (btn) btn.disabled = selectedBackups.size === 0;
@@ -157,14 +200,15 @@ document.getElementById('selectAllBtn')?.addEventListener('click', () => {
     cbs.forEach(cb => { cb.checked = !allChecked; cb.dispatchEvent(new Event('change')); });
 });
 
-document.getElementById('listBackupsBtn').addEventListener('click', async () => {
-    document.getElementById('backupModal').style.display = 'flex';
+const dialog = document.getElementById('backupModal');
+document.getElementById('listBackupsBtn').addEventListener('click', () => {
+    dialog.showModal();
     loadBackupList();
 });
-
-document.getElementById('closeModalBtn').addEventListener('click', () => {
-    document.getElementById('backupModal').style.display = 'none';
+document.getElementById('closeModalBtn').addEventListener('click', () => dialog.close());
+dialog.addEventListener('close', () => {
     selectedBackups.clear();
+    document.getElementById('fullRestoreCheck').checked = false;
 });
 
 // 恢复选中（单个或批量恢复最新）
@@ -173,13 +217,14 @@ document.getElementById('restoreSelectedBtn').addEventListener('click', async ()
     const name = [...selectedBackups][0];
     try {
         const full = document.getElementById('fullRestoreCheck')?.checked || false;
+        if (full && !confirm('完整覆盖会替换当前平台数据。确认恢复吗？')) return;
         const r = await (await fetch('/api/restore_backup', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ backup_file: name, full }),
         })).json();
         r.success ? toast.success(r.message) : toast.error(r.error);
-        if (r.success) { sessionStorage.clear(); setTimeout(() => location.reload(), 800); }
+        if (r.success) showUpdatedPlatforms();
     } catch (e) { toast.error(e.message); }
 });
 
@@ -211,7 +256,7 @@ document.getElementById('restoreAllBtn').addEventListener('click', async () => {
     try {
         const r = await (await fetch('/api/restore_all_backups', { method: 'POST' })).json();
         r.success ? toast.success(r.message) : toast.error(r.error);
-        if (r.success) { sessionStorage.clear(); setTimeout(() => location.reload(), 800); }
+        if (r.success) showUpdatedPlatforms();
     } catch (e) { toast.error(e.message); }
 });
 

@@ -1,92 +1,65 @@
 {% extends "base.html" %}
 {% block title %}总览 — 鹰眼长空{% endblock %}
-{% from "icons.html" import icon_play, icon_pause, icon_predict, icon_start, icon_end, icon_pin, icon_target_track %}
+{% from "icons.html" import icon_predict, icon_target, icon_target_track, icon_antenna %}
+{% from "_viewer.html" import platform_stats, playback_controls with context %}
+{% block extra_css %}
+<link rel="stylesheet" href="/static/css/viewer.css?v={{ app_version }}">
+{% endblock %}
 {% block content %}
-
-<!-- 全屏 3D 视图 -->
-<div class="viewer-full" id="viewer"></div>
-
-<!-- 左上角：平台图例 -->
-<div class="overlay-panel" style="top:68px;left:20px;min-width:200px;">
-    <h3>检测平台</h3>
+<main id="overview" class="trajectory-view">
+<div class="viewer-full" id="viewer" aria-label="轨迹总览"></div>
+<details class="overlay-panel options" open>
+    <summary>{{ icon_antenna('18px') }} 检测平台</summary>
+    <div class="source-tabs">
+        <a href="/api/video/select?source=platform" {% if not live_mode %}aria-current="true"{% endif %}>平台数据</a>
+        <a href="/api/video/select?source=video" {% if live_mode %}aria-current="true"{% endif %}>实时视频</a>
+    </div>
+    {% if live_mode %}
+    <div id="videoStatus" role="status">等待双目定位</div>
+    <div id="sessionSave"></div>
+    {% elif video_mode %}
+    <div class="zone-note">已载入保存的轨迹 · <a href="/data#videoRecordsCard">换一条</a> · <a href="/api/video/select?source=platform">返回平台文件</a></div>
+    {% endif %}
     <div id="legendList">
         {% for id, m in methods_data.items() %}
-        <div class="list-item" data-id="{{ id }}"
+        <button class="list-item" data-id="{{ id }}" aria-pressed="{{ 'true' if m.visible else 'false' }}"
              onclick="toggleMethod('{{ id }}')">
             <span class="legend-dot" style="background:{{ m.color }};color:{{ m.color }};"></span>
             <span class="list-item-title">{{ m.name }}</span>
             <span class="badge {% if m.visible %}badge-green{% else %}badge-red{% endif %}"
                   id="status-{{ id }}">{% if m.visible %}显示{% else %}隐藏{% endif %}</span>
-        </div>
+        </button>
         {% endfor %}
     </div>
 
-    <div style="height:1px;background:var(--border-muted);margin:10px 0;"></div>
-
     <h3>{{ icon_target_track() }} 综合重建</h3>
-    <div id="reconSummary" style="font-size:0.74rem;color:var(--text-secondary);line-height:1.75;">
+    <div id="reconSummary">
         尚无重建结果
     </div>
 
     <div class="recon-params">
-        <label>同步频率 <input id="reconHz" type="number" value="{{ collab_config.hz }}" min="2" max="30" step="1"></label>
-        <label>关联门限 <input id="reconGate" type="number" value="{{ collab_config.gate_m }}" min="0.2" max="20" step="0.5"></label>
+        <label>同步频率 (Hz) <input id="reconHz" type="number" value="{{ collab_config.hz }}" min="2" max="30" step="1"></label>
+        <label>关联门限 (m) <input id="reconGate" type="number" value="{{ collab_config.gate_m }}" min="0.2" max="20" step="0.1"></label>
         <label>平滑窗口 <input id="reconSmooth" type="number" value="{{ collab_config.smooth_window }}" min="1" max="15" step="2"></label>
-        <label>最大补洞 <input id="reconGap" type="number" value="{{ collab_config.max_gap_s }}" min="0" max="5" step="0.2"></label>
+        <label>最大补洞 (s) <input id="reconGap" type="number" value="{{ collab_config.max_gap_s }}" min="0" max="5" step="0.1"></label>
     </div>
 
-    <button class="btn btn-sm" id="rebuildBtn" style="margin-top:8px;width:100%;">重新重建综合轨迹</button>
-    <div style="font-size:0.68rem;color:var(--text-tertiary);margin-top:4px;line-height:1.5;">
-        防护区：中心 ({{ zone.center|join(', ') }})，半径 {{ zone.radius }} m
+    <button class="btn btn-primary" id="rebuildBtn">重建综合轨迹</button>
+    <div class="zone-note">防护区半径 {{ zone.radius }} m · 中心 ({{ zone.center|join(', ') }})</div>
+</details>
+{{ platform_stats(methods_data) }}
+<section class="overlay-panel playback" aria-label="轨迹回放">
+    <div class="play-tools">
+        <span>拖动旋转 · 滚轮缩放 · 空格播放</span>
+        <button class="btn btn-ghost btn-sm" id="fitBtn">{{ icon_target() }} 全景</button>
+        <a href="/predict" class="btn btn-sm">{{ icon_predict() }} 轨迹预测</a>
     </div>
-</div>
-
-<!-- 右上角：各平台实时参数 -->
-<div class="overlay-panel" style="top:68px;right:20px;min-width:240px;">
-    <h3 style="cursor:pointer;user-select:none;" onclick="this.parentElement.classList.toggle('collapsed')">平台状态 <span class="collapse-arrow">▾</span></h3>
-    <div id="platformStats" class="panel-body">
-        {% for id, m in methods_data.items() %}
-        <div id="stat-{{ id }}" style="font-size:0.78rem;margin-bottom:8px;{% if not m.visible %}display:none;{% endif %}">
-            <div style="display:flex;align-items:center;gap:6px;margin-bottom:3px;">
-                <span class="legend-dot" style="background:{{ m.color }};color:{{ m.color }};"></span>
-                <strong>{{ m.name }}</strong>
-                <span style="color:var(--text-tertiary);font-size:0.68rem;">{{ m.points|length }}点</span>
-            </div>
-            <div style="display:flex;gap:12px;padding-left:18px;color:var(--text-secondary);">
-                <span>v <b style="color:var(--text-primary);">--</b></span>
-                <span>h <b style="color:var(--text-primary);">--</b></span>
-                <span>p <b style="color:var(--text-primary);">--</b></span>
-            </div>
-        </div>
-        {% endfor %}
+    <div class="play-row">
+        {{ playback_controls('timelineSlider', 'timeCurrent', 'timeEnd') }}
     </div>
-</div>
-
-<!-- 底部中央：播放控制条 -->
-<div class="overlay-panel" style="bottom:28px;left:50%;transform:translateX(-50%);padding:10px 18px;">
-    <div style="display:flex;align-items:center;gap:10px;">
-        <button class="btn btn-primary btn-sm" id="playBtn" style="margin:0;width:auto;">
-            {{ icon_play() }} 播放
-        </button>
-        <select id="speedSelect" style="width:72px;margin:0;">
-            <option value="0.5">0.5×</option>
-            <option value="1" selected>1×</option>
-            <option value="2">2×</option>
-            <option value="4">4×</option>
-        </select>
-        <span id="timeCurrent" style="font-size:0.72rem;color:var(--text-primary);font-family:var(--mono);min-width:42px;">0.0s</span>
-        <input type="range" id="timelineSlider" min="0" max="100" value="0"
-               style="width:180px;margin:0;" title="拖动调整播放进度">
-        <span id="timeEnd" style="font-size:0.72rem;color:var(--text-tertiary);font-family:var(--mono);">0.0s</span>
-        <a href="/predict" class="btn btn-sm" style="margin:0;width:auto;text-decoration:none;white-space:nowrap;">
-            {{ icon_predict() }} 预测
-        </a>
-    </div>
-</div>
-
-<!-- 坐标提示 -->
+</section>
 <div id="coordTooltip" class="tooltip" style="display:none;"></div>
-
+</main>
 {% endblock %}
 
 {% block scripts %}
@@ -102,6 +75,8 @@
 <script>
     // 后端数据注入
     window._PAGE_DATA_ = {
+        liveMode: {{ live_mode | tojson }},
+        videoMode: {{ video_mode | tojson }},
         methodsData: {{ methods_data | tojson }},
         predSettings: {{ pred_settings | tojson }},
         cameraSpeed: {{ camera_speed }},

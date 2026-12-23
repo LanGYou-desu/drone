@@ -5,7 +5,7 @@ import math
 import os
 from flask import Blueprint, render_template, jsonify
 
-from trajectory_reconstruction.core.state import detection_methods, METHOD_ORDER
+from trajectory_reconstruction.core.state import current_methods, METHOD_ORDER
 from trajectory_reconstruction.core.io.data_loader import load_trajectory_file, _data_dir
 from trajectory_reconstruction.core.config.config_manager import ensure_config, PROJECT_ROOT
 
@@ -89,7 +89,7 @@ def _compute_metrics(points, timestamps):
 def analysis_page():
     """分析评估页面（运动学分析 + 智能风险评估）"""
     metadata = {}
-    for mid, data in detection_methods.items():
+    for mid, data in current_methods().items():
         if data.get('visible', True):
             metadata[mid] = {
                 'name': data.get('name', ''),
@@ -109,11 +109,11 @@ def get_analysis_data():
                   os.path.isfile(os.path.join(PROJECT_ROOT, 'data', 'fact', 'self.dat'))
     result = {}
     for mid in METHOD_ORDER:
-        if mid not in detection_methods:
+        if mid not in current_methods():
             continue
-        if mid == 'self' and not self_exists:
+        if mid == 'self' and not self_exists and not current_methods()[mid].get('points'):
             continue
-        data = detection_methods[mid]
+        data = current_methods()[mid]
         if not data.get('visible', True) or len(data.get('points', [])) < 2:
             continue
         # 拼接原始数据和预测数据
@@ -155,9 +155,9 @@ def get_analysis_data():
 def get_capture_analysis():
     """返回综合轨迹最佳捕捉时机（仅预测后可用）"""
     mid = 'synthetic'
-    if mid not in detection_methods:
+    if mid not in current_methods():
         return jsonify([])
-    data = detection_methods[mid]
+    data = current_methods()[mid]
     if not data.get('visible', True) or len(data.get('points', [])) < 2:
         return jsonify([])
 

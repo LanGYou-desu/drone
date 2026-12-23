@@ -8,48 +8,39 @@
 const BASE = '/api/detection';
 
 export const DetectionAPI = {
-    /**
-     * 启动双目检测
-     * @param {Object} sourceA - 摄像头 A（左目）视频源
-     * @param {Object} sourceB - 摄像头 B（右目）视频源
-     * @param {Object} config - {platform_id, confidence, frame_interval, ...}
-     */
-    async start(sourceA, sourceB, config = {}) {
-        // 两个都是文件：FormData 上传
-        if (sourceA.type === 'file' && sourceB.type === 'file') {
-            const fd = new FormData();
-            fd.append('video_a', sourceA.value);
-            fd.append('video_b', sourceB.value);
-            fd.append('config', JSON.stringify(config));
-            const r = await fetch(`${BASE}/start`, { method: 'POST', body: fd });
-            return r.json();
+    async start(sourceA, sourceB, config) {
+        let options;
+        if (config.input_source === 'file') {
+            const body = new FormData();
+            body.append('video_a', sourceA);
+            if (sourceB) body.append('video_b', sourceB);
+            body.append('config', JSON.stringify(config));
+            options = {body};
+        } else {
+            options = {
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({...config, source_a: sourceA, source_b: sourceB}),
+            };
         }
-        // 已有文件路径（恢复的 session）或流地址：JSON 传输
-        const body = {
-            source_a: sourceA.type === 'file' ? sourceA.value.name : sourceA.value,
-            source_b: sourceB.type === 'file' ? sourceB.value.name : sourceB.value,
-            ...config,
-        };
-        const r = await fetch(`${BASE}/start`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-        });
-        return r.json();
+        return (await fetch(BASE + '/start', {method: 'POST', ...options})).json();
     },
 
-    async pause() {
-        const r = await fetch(`${BASE}/pause`, { method: 'POST' });
+    async control(action, sessionId) {
+        return (await fetch(BASE + '/' + action, {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({session_id: sessionId})
+        })).json();
+    },
+    async groupStart(config = {}) {
+        const r = await fetch(BASE + '/group/start', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(config)});
         return r.json();
     },
-
-    async resume() {
-        const r = await fetch(`${BASE}/resume`, { method: 'POST' });
-        return r.json();
+    async groupStatus(groupId) {
+        const q = groupId ? '?group_id=' + encodeURIComponent(groupId) : '';
+        const r = await fetch(BASE + '/group/status' + q); return r.json();
     },
-
-    async stop() {
-        const r = await fetch(`${BASE}/stop`, { method: 'POST' });
+    async groupControl(action, groupId) {
+        const r = await fetch(BASE + '/group/' + action, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({group_id:groupId})});
         return r.json();
     },
 
@@ -59,8 +50,8 @@ export const DetectionAPI = {
         return r.json();
     },
 
-    async tracks(format = 'summary') {
-        const r = await fetch(`${BASE}/tracks?format=${format}`);
+    async tracks(format = 'summary', sessionId = '') {
+        const r = await fetch(`${BASE}/tracks?format=${format}&session_id=${sessionId}`);
         return r.json();
     },
 
@@ -83,7 +74,7 @@ export const DetectionAPI = {
     },
 
     async saveConfig(config) {
-        const r = await fetch(`${BASE}/config`, {
+        const r = await fetch(`${BASE}/config?summary=1`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(config),
@@ -92,7 +83,7 @@ export const DetectionAPI = {
     },
 
     async getConfig() {
-        const r = await fetch(`${BASE}/config`);
+        const r = await fetch(`${BASE}/config?summary=1`);
         return r.json();
     },
 

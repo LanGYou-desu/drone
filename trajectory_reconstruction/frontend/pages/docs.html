@@ -3,13 +3,13 @@
 {% from "icons.html" import icon_book, icon_target, icon_predict, icon_chart, icon_ai, icon_database, icon_play %}
 {% block content %}
 
-<div class="page" style="max-width:860px;margin:0 auto;">
+<div class="page indexed-page">
     <div class="page-header">
         <h1>{{ icon_book() }} 帮助文档</h1>
         <p>鹰眼长空 — 基于多平台协同的低空无人机智能监测系统</p>
     </div>
 
-    <div class="doc-section">
+    <div class="doc-section" id="start">
         <h2>快速入门</h2>
         <p>系统集成<strong>可见光</strong>、<strong>红外</strong>、<strong>雷达</strong>三种检测平台，支持上传<strong>自选</strong>数据。所有平台可加权合成为一条<strong>综合轨迹</strong>，用于整体分析和捕捉决策。</p>
 
@@ -30,26 +30,28 @@
         </ul>
     </div>
 
-    <div class="doc-section">
+    <div class="doc-section" id="pages">
         <h2>功能模块</h2>
 
         <h3>{{ icon_target() }} 总览</h3>
         <p>全屏 3D 视图展示所有平台轨迹。左侧面板切换平台可见性，同步影响后续页面。右侧面板实时显示速度/高度/航向角。底部控制栏播放轨迹动画，支持调速和拖拽进度。鼠标悬停球体显示三维坐标和时间戳。</p>
 
         <h3>{{ icon_predict() }} 轨迹预测</h3>
-        <p>基于历史轨迹线性外推预测未来飞行路径。可选择预测点数和时间步长。各平台独立预测，综合平台预测由其他平台加权合成。预测结果以球体和虚线显示，支持动画播放。</p>
+        <p>默认使用重建后的综合轨迹。自动模式优先使用 KinFlow，超出模型覆盖时长的部分由运动模型外推。也可手动选择线性外推。全平台预测以最晚观测时刻为共同起点。虚线表示预测段，点击「预测起点」可直接回放。末端评分反映时长衰减，不能作为准确率使用。</p>
 
         <h3>{{ icon_chart() }} 数据分析</h3>
-        <p>多维运动学指标曲线：高度、速度、加速度、曲率。原始数据与预测数据拼接为连续曲线。底部<strong>最佳捕捉时机</strong>卡片需先执行预测，基于加权评分给出前三名捕捉时间点与坐标。</p>
+        <p>多维运动学指标曲线：高度、速度、加速度、曲率。原始数据与预测数据拼接为连续曲线。点击图例可同时切换四张图中的平台曲线。底部<strong>最佳捕捉时机</strong>卡片需先执行预测，基于加权评分给出前三名捕捉时间点与坐标。</p>
 
         <h3>{{ icon_ai() }} AI 策略</h3>
         <p>大语言模型分析多平台轨迹数据，生成无人机反制捕捉建议。勾选参与分析的平台，结果可保存至 <code>reports/</code> 目录。</p>
 
         <h3>{{ icon_database() }} 数据管理</h3>
-        <p>上传 <code>.dat</code> 格式文件（每行 <code>x y z t</code>）为自选平台。支持备份快照、恢复、列表查看。更新全部数据可重置出厂轨迹并清空自选和预测。</p>
+        <p>在<a href="/">总览</a>切换平台数据和实时视频。平台数据包括平台文件、导入轨迹和<a href="/data#videoRecordsCard">已保存轨迹</a>。载入一条记录即可回放、分析和预测，原平台文件保持不变。</p>
+        <p>实时视频沿用总览的三维视图，拖动时间轴可回看，点击“实时”跟随最新位置。可按平台保存本次轨迹，每个目标独立成文件。</p>
+        <p>上传 <code>.dat</code> 格式文件（每行 <code>x y z t</code>）为自选平台。支持备份快照、恢复、列表查看。重新加载平台数据会读取当前平台文件，清空自选轨迹与预测结果。</p>
     </div>
 
-    <div class="doc-section">
+    <div class="doc-section" id="controls">
         <h2>键盘与鼠标</h2>
         <ul>
             <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> — 摄像头前后左右平移</li>
@@ -59,7 +61,7 @@
         </ul>
     </div>
 
-    <div class="doc-section">
+    <div class="doc-section" id="format">
         <h2>数据格式</h2>
         <p>轨迹文件为 <code>.dat</code> 纯文本，每行空格分隔：</p>
         <pre><code>x y z t

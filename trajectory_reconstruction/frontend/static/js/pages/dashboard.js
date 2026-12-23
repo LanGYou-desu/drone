@@ -6,12 +6,12 @@
 import { toast } from '../common/toast.js';
 import { lerp } from '../common/utils.js';
 import { buildAxes, getSceneBackground, getFogColor, getGridColor, buildLights, buildStarfield } from '../common/three-utils.js';
-import { bindWASD, bindCoordTooltip, bindResize } from '../common/three-input.js';
+import { bindWASD, bindCoordTooltip, bindResize, bindViewerPanels } from '../common/three-input.js';
 
 // ═══════════════════════════════════════════
 // 数据加载（从 HTML 模板注入的 window._PAGE_DATA_）
 // ═══════════════════════════════════════════
-const { methodsData, predSettings } = window._PAGE_DATA_ || {};
+const { methodsData, predSettings, videoMode, liveMode } = window._PAGE_DATA_ || {};
 if (!methodsData) {
     document.body.innerHTML = '<div style="color:#FF453A;padding:100px;text-align:center;font-size:1.5rem;">错误：未加载到数据，请检查后端服务</div>';
     throw new Error('window._PAGE_DATA_.methodsData is required');
@@ -37,6 +37,8 @@ let timeRange = { start: 0, end: 0 };
 // 场景初始化
 // ═══════════════════════════════════════════
 async function init() {
+    bindViewerPanels();
+    document.getElementById('rebuildBtn')?.addEventListener('click', rebuildSynthesis);
     try {
         THREE = await import('three');
         const orb = await import('three/addons/controls/OrbitControls.js');
@@ -58,10 +60,15 @@ async function init() {
         bindWASD(camera, controls, () => (window._PAGE_DATA_ && window._PAGE_DATA_.cameraSpeed) || 0.12);
         bindKeyboard();
 
-        toast.success('就绪 — 左键旋转 | 滚轮缩放 | 右键平移 | 空格播放');
+        updateStats();
+        if (liveMode) pollVideo();
     } catch (e) {
         console.error('Dashboard init failed:', e);
-        toast.error('3D 初始化失败: ' + e.message);
+        renderReconSummary();
+        for (const id of ['playBtn', 'timelineSlider', 'fitBtn', 'speedSelect']) {
+            document.getElementById(id).disabled = true;
+        }
+        toast.error('无法显示三维预览，请检查 WebGL 支持');
     }
 }
 
@@ -79,7 +86,12 @@ function fitCameraToData() {
     const size = new THREE.Vector3();
     box.getCenter(center);
     box.getSize(size);
-    const r = Math.max(size.length() * 0.6, 5);
+    const r = Math.max(size.length() * 0.67, 5) / Math.min(1, camera.aspect);
+    controls.maxDistance = Math.max(200, r * 6);
+    camera.far = Math.max(500, r * 10);
+    scene.fog.near = r * 2.5;
+    scene.fog.far = r * 5;
+    camera.updateProjectionMatrix();
     controls.target.copy(center);
     camera.position.set(center.x + r * 1.0, center.y + r * 0.55, center.z + r * 1.25);
     camera.lookAt(center);
@@ -92,12 +104,13 @@ function buildScene(THREE, orb, css) {
     scene.background = new THREE.Color(bg);
     scene.fog = new THREE.Fog(getFogColor(), 30, 120);
 
-    camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 500);
+    const { clientWidth: width, clientHeight: height } = document.getElementById('viewer');
+    camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 500);
     camera.position.set(12, 7, 14);
     camera.lookAt(4, 2, 4);
 
     renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -106,7 +119,7 @@ function buildScene(THREE, orb, css) {
     document.getElementById('viewer').appendChild(renderer.domElement);
 
     labelRenderer = new css.CSS2DRenderer();
-    labelRenderer.setSize(window.innerWidth, window.innerHeight);
+    labelRenderer.setSize(width, height);
     labelRenderer.domElement.style.cssText = 'position:absolute;top:0;pointer-events:none;';
     document.getElementById('viewer').appendChild(labelRenderer.domElement);
 
@@ -205,7 +218,7 @@ function startLoop(orb, css) {
 // 轨迹渲染
 // ═══════════════════════════════════════════
 
-const RECON_COLOR = 0x4fc3f7;
+const RECON_COLOR = detectionMethods.synthetic?.color || '#4fc3f7';
 
 /** 综合轨迹（重建结果）: 青色管状体 + 柔和外发光，与"重建"视觉语言一致 */
 function buildReconTrail(points, radius = 0.1, opacity = 1) {
@@ -253,9 +266,10 @@ function buildTrailMesh(points, color) {
 function buildSpheres(points, color, size = 0.06, opacity = 1, timestamps = null, every = 1) {
     const group = new THREE.Group();
     const mat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.15, roughness: 0.3, transparent: opacity < 1, opacity });
+    const geometry = new THREE.SphereGeometry(size, 10, 10);
     points.forEach((p, i) => {
         if (every > 1 && i % every !== 0) return;
-        const s = new THREE.Mesh(new THREE.SphereGeometry(size, 10, 10), mat);
+        const s = new THREE.Mesh(geometry, mat);
         s.position.set(p[0], p[1], p[2]);
         s.castShadow = true;
         s.userData = { pts: points, ts: timestamps, idx: i };
@@ -273,13 +287,20 @@ function addLabel(text, pos, style) {
     return label;
 }
 
-const LABEL_CSS = 'color:#fff;font-size:10px;font-weight:600;background:rgba(0,0,0,0.7);padding:2px 8px;border-radius:10px;backdrop-filter:blur(8px);';
+const LABEL_CSS = 'color:#fff;font-size:10px;font-weight:600;background:rgba(0,0,0,0.7);padding:2px 8px;border-radius:10px;backdrop-filter:blur(8px);white-space:nowrap;';
 
 function refreshAll() {
     // 清理旧元素
     for (const id in lines) removeTrail(id);
     for (const id in predLines) removePred(id);
-    for (const id in movingSpheres) { scene.remove(movingSpheres[id]); delete movingSpheres[id]; }
+    for (const [id, sphere] of Object.entries(movingSpheres)) {
+        scene.remove(sphere);
+        sphere.traverse(child => {
+            child.geometry?.dispose();
+            child.material?.dispose();
+        });
+        delete movingSpheres[id];
+    }
     for (const id in predictedSpheres) { scene.remove(predictedSpheres[id]); delete predictedSpheres[id]; }
 
     for (const [id, data] of Object.entries(detectionMethods)) {
@@ -317,6 +338,7 @@ function refreshAll() {
 
 /** 左侧"综合重建"面板: 展示管线质量指标 */
 function renderReconSummary() {
+
     const el = document.getElementById('reconSummary');
     if (!el) return;
     const syn = detectionMethods.synthetic;
@@ -330,7 +352,7 @@ function renderReconSummary() {
     const health = fusion.health || {};
     const total = Object.keys(health).length;
     const selected = (fusion.selected || []).length;
-    const excluded = fusion.excluded || [];
+    const excluded = (fusion.excluded || []).map(id => ({visible:'可见光', infrared:'红外', radar:'雷达', self:'自选'})[id] || '其他');
     const row = (k, v) => '<div style="display:flex;justify-content:space-between;gap:8px;">'
         + '<span>' + k + '</span>'
         + '<b style="color:var(--text-primary);font-family:var(--mono);">' + v + '</b></div>';
@@ -346,6 +368,10 @@ function renderReconSummary() {
 async function rebuildSynthesis() {
     const btn = document.getElementById('rebuildBtn');
     if (!btn) return;
+    for (const field of document.querySelectorAll('.recon-params input')) {
+        field.required = true;
+        if (!field.reportValidity()) return;
+    }
     btn.disabled = true;
     const old = btn.textContent;
     btn.textContent = '重建中…';
@@ -354,7 +380,7 @@ async function rebuildSynthesis() {
             hz: Number(document.getElementById('reconHz')?.value) || undefined,
             gate_m: Number(document.getElementById('reconGate')?.value) || undefined,
             smooth_window: Number(document.getElementById('reconSmooth')?.value) || undefined,
-            max_gap_s: Number(document.getElementById('reconGap')?.value) || undefined,
+            max_gap_s: Number(document.getElementById('reconGap').value),
         };
         const resp = await fetch('/api/synthesize', {
             method: 'POST',
@@ -401,9 +427,16 @@ function addPredLine(id, pred, color, lastHistPt) {
 
 function removeTrail(id) {
     const o = lines[id]; if (!o) return;
-    if (o.trail) scene.remove(o.trail);
-    scene.remove(o.spheres);
-    scene.remove(o.startLab); scene.remove(o.endLab);
+    const resources = new Set();
+    for (const root of Object.values(o)) {
+        if (!root) continue;
+        scene.remove(root);
+        root.traverse(child => {
+            if (child.geometry) resources.add(child.geometry);
+            if (child.material) resources.add(child.material);
+        });
+    }
+    resources.forEach(resource => resource.dispose());
     delete lines[id];
 }
 
@@ -472,9 +505,21 @@ function calcRange() {
         if (pred?.times?.length) max = Math.max(max, pred.times[pred.times.length-1]);
     }
     timeRange = { start: min===Infinity?0:min, end: max===-Infinity?0:max };
-    const s = document.getElementById('timeStart'), e = document.getElementById('timeEnd');
-    if (s) s.textContent = timeRange.start.toFixed(1) + 's';
-    if (e) e.textContent = timeRange.end.toFixed(1) + 's';
+    const duration = timeRange.end - timeRange.start;
+    document.getElementById('timeEnd').textContent = duration.toFixed(2) + 's';
+    document.getElementById('playBtn').disabled = duration <= 0;
+    document.getElementById('timelineSlider').disabled = duration <= 0;
+}
+
+function seek(elapsed) {
+    const duration = timeRange.end - timeRange.start;
+    if (duration <= 0) return;
+    animElapsed = Math.min(duration, Math.max(0, elapsed));
+    animStep(timeRange.start + animElapsed);
+    const slider = document.getElementById('timelineSlider');
+    slider.value = animElapsed / duration * 100;
+    slider.style.setProperty('--progress', slider.value + '%');
+    document.getElementById('timeCurrent').textContent = animElapsed.toFixed(2) + 's';
 }
 
 function setPredVisible(v) {
@@ -487,7 +532,7 @@ function setPredVisible(v) {
 function animStep(ts) {
     for (const id in detectionMethods) {
         const data = detectionMethods[id], pred = predictedTrajectories[id];
-        if (!data.visible) {
+        if (!data.visible || ts < data.timestamps?.[0] || ts > (pred?.times?.at(-1) ?? data.timestamps?.at(-1))) {
             // 平台被隐藏时，播放球也必须隐藏（否则隐藏轨迹上仍有目标点）
             if (movingSpheres[id]) movingSpheres[id].visible = false;
             if (predictedSpheres[id]) predictedSpheres[id].visible = false;
@@ -503,7 +548,8 @@ function animStep(ts) {
             if (movingSpheres[id]) movingSpheres[id].visible = false;
         }
     }
-    updateStats(ts);
+    updateStats(liveMode && videoFollowing ? undefined : ts);
+    if (liveMode) updateFollow();
 }
 
 function ensureMovingSphere(id, color, size) {
@@ -527,65 +573,36 @@ function togglePlay() {
 }
 
 function startAnim(fromStart = false) {
+    if (liveMode) videoFollowing = false;
     if (fromStart) animElapsed = 0;  // 重播时从头开始
     if (animActive) return;
     calcRange();
     if (timeRange.end <= timeRange.start) { toast.warning('无有效时间数据'); return; }
     if (animElapsed >= timeRange.end - timeRange.start) animElapsed = 0;  // 已播完则重置
 
-    animActive = true;
-    const btn = document.getElementById('playBtn');
-    if (btn) btn.innerHTML = '<svg width="1em" height="1em" viewBox="0 0 16 16" fill="currentColor" style="vertical-align:text-bottom;"><rect x="3" y="2" width="3.5" height="12" rx="0.5"/><rect x="9.5" y="2" width="3.5" height="12" rx="0.5"/></svg> 暂停';
-    setPredVisible(false);
-    const startWall = performance.now();
-    const startElapsed = animElapsed;  // 从暂停点开始
-
+    setPlaying(true);
+    let last = performance.now();
     const step = now => {
-        if (!animActive) {
-            animElapsed = startElapsed + (now - startWall) / 1000 * animSpeed;
-            return;  // 被暂停时保存 elapsed
-        }
-        animElapsed = startElapsed + (now - startWall) / 1000 * animSpeed;
-        const ts = timeRange.start + animElapsed;
-
-        if (ts >= timeRange.end) {
-            animStep(timeRange.end);
-            pauseAnim();
-            return;
-        }
-
-        animStep(ts);
-        const slider = document.getElementById('timelineSlider');
-        if (slider) slider.value = ((ts - timeRange.start) / (timeRange.end - timeRange.start)) * 100;
-        const cur = document.getElementById('timeCurrent');
-        if (cur) cur.textContent = ts.toFixed(1) + 's';
-        animId = requestAnimationFrame(step);
+        if (!animActive) return;
+        seek(animElapsed + Math.max(0, now - last) * animSpeed / 1000);
+        last = now;
+        if (animElapsed >= timeRange.end - timeRange.start) pauseAnim();
+        else animId = requestAnimationFrame(step);
     };
     animId = requestAnimationFrame(step);
 }
 
-function pauseAnim() {
-    if (animId) cancelAnimationFrame(animId);
-    animActive = false; animId = null;
+function setPlaying(active) {
+    animActive = active;
     const btn = document.getElementById('playBtn');
-    if (btn) btn.innerHTML = '<svg width="1em" height="1em" viewBox="0 0 16 16" fill="currentColor" style="vertical-align:text-bottom;"><polygon points="4,2 13,8 4,14"/></svg> 播放';
+    btn.children[0].hidden = active;
+    btn.children[1].hidden = !active;
     setPredVisible(false);
-    const ts = timeRange.start + animElapsed;
-    updateStats(ts < timeRange.end ? ts : undefined);
 }
 
-function stopAnim() {
-    if (animId) cancelAnimationFrame(animId);
-    animActive = false; animId = null;
-    animElapsed = 0;
-    setPredVisible(true);
-    // 清除动画球体
-    for (const id in movingSpheres) { scene.remove(movingSpheres[id]); delete movingSpheres[id]; }
-    for (const id in predictedSpheres) { scene.remove(predictedSpheres[id]); delete predictedSpheres[id]; }
-    refreshAll();
-    updateStats();
-    const slider = document.getElementById('timelineSlider');
-    if (slider) slider.value = 0;
+function pauseAnim() {
+    cancelAnimationFrame(animId);
+    setPlaying(false);
 }
 
 // ═══════════════════════════════════════════
@@ -593,52 +610,73 @@ function stopAnim() {
 // ═══════════════════════════════════════════
 
 function updateStats(ts) {
+    const status = document.getElementById('frameStatus');
+    const label = liveMode && videoFollowing ? '最新帧' : ts === undefined ? '各平台末帧' : '回放帧';
+    if (status.textContent !== label) status.textContent = label;
     for (const [id, data] of Object.entries(detectionMethods)) {
         const container = document.getElementById('stat-' + id);
         if (!container) continue;
-        container.style.display = data.visible ? '' : 'none';
+        container.hidden = !data.visible;
         if (!data.visible) continue;
 
         const pts = data.points || [];
         const tsArr = data.timestamps || [];
-        if (pts.length < 2) continue;
-
-        let pos, prevPos;
-        if (ts !== undefined && tsArr.length) {
-            pos = lerp(pts, tsArr, Math.min(ts, tsArr[tsArr.length - 1]));
-            prevPos = lerp(pts, tsArr, Math.max(tsArr[0], ts - 0.1));
+        if (pts.length < 2 || pts.length !== tsArr.length ||
+            (ts !== undefined && (ts < tsArr[0] || ts > tsArr.at(-1)))) {
+            container.querySelectorAll('b').forEach(el => el.textContent = '—');
+            continue;
         }
-        pos = pos || pts[pts.length - 1];
-        prevPos = prevPos || (pts.length >= 2 ? pts[pts.length - 2] : pos);
-
-        const spd = Math.sqrt((pos[0] - prevPos[0]) ** 2 + (pos[2] - prevPos[2]) ** 2) / 0.1;
+        const time = ts ?? tsArr.at(-1);
+        const pos = lerp(pts, tsArr, time);
+        const t0 = Math.max(tsArr[0], time - 0.1);
+        const t1 = Math.min(tsArr.at(-1), t0 + 0.1);
+        const a = lerp(pts, tsArr, t0), b = lerp(pts, tsArr, t1);
+        const dx = b[0] - a[0], dz = b[2] - a[2];
+        const spd = Math.hypot(dx, dz) / Math.max(1e-6, t1 - t0);
         const ht = pos[1];
-        const angle = Math.atan2(pos[2] - prevPos[2], pos[0] - prevPos[0]) * 180 / Math.PI;
+        const angle = Math.atan2(dz, dx) * 180 / Math.PI;
 
         const bolds = container.querySelectorAll('b');
         if (bolds.length >= 3) {
             bolds[0].textContent = spd.toFixed(1) + ' m/s';
             bolds[1].textContent = ht.toFixed(1) + ' m';
-            bolds[2].textContent = angle.toFixed(0) + '°';
+            bolds[2].textContent = spd < 0.01 ? '—' : angle.toFixed(0) + '°';
         }
     }
 }
 
 // 暴露给 HTML onclick
-window.toggleMethod = function(id) {
-    detectionMethods[id].visible = !detectionMethods[id].visible;
+window.toggleMethod = async function(id) {
     const badge = document.getElementById('status-' + id);
-    if (badge) { badge.className = 'badge ' + (detectionMethods[id].visible ? 'badge-green' : 'badge-red'); badge.textContent = detectionMethods[id].visible ? '显示' : '隐藏'; }
-    // 同步显示/隐藏平台状态面板
-    const statPanel = document.getElementById('stat-' + id);
-    if (statPanel) statPanel.style.display = detectionMethods[id].visible ? '' : 'none';
-    refreshAll(); updateStats();
-    // 同步到服务端
-    fetch('/api/toggle_method', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ method_id: id }),
-    }).catch(function(e){ console.warn('toggleMethod sync failed:', e); });
+    const button = badge.closest('button');
+    button.disabled = true;
+    try {
+        let visible = !detectionMethods[id].visible;
+        if (!videoMode) {
+            const response = await fetch('/api/toggle_method', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ method_id: id }),
+            });
+            const result = await response.json();
+            if (!result.success) throw new Error(result.error || '切换失败');
+            visible = result.visible;
+        }
+        if (videoMode) document.cookie = 'video_hide_' + id + '=' + (visible ? '0' : '1') + '; Path=/; SameSite=Lax';
+        detectionMethods[id].visible = visible;
+        button.setAttribute('aria-pressed', String(visible));
+        badge.className = 'badge ' + (visible ? 'badge-green' : 'badge-red');
+        badge.textContent = visible ? '显示' : '隐藏';
+        if (trailSystems[id]) trailSystems[id].sys.visible = visible;
+        if (scene) {
+            refreshAll();
+            if (animActive || animElapsed) seek(animElapsed);
+        }
+        if (!animActive && !animElapsed) updateStats();
+    } catch (err) {
+        toast.error('无法切换平台 · ' + err.message);
+    } finally {
+        button.disabled = false;
+    }
 };
 
 // ═══════════════════════════════════════════
@@ -648,23 +686,23 @@ window.toggleMethod = function(id) {
 function bindEvents() {
     document.getElementById('playBtn')?.addEventListener('click', togglePlay);
     document.getElementById('speedSelect')?.addEventListener('change', e => { animSpeed = parseFloat(e.target.value); });
-    document.getElementById('rebuildBtn')?.addEventListener('click', rebuildSynthesis);
-    document.getElementById('timelineSlider')?.addEventListener('input', e => {
+    document.getElementById('fitBtn').addEventListener('click', fitCameraToData);
+    document.getElementById('timelineSlider').addEventListener('input', e => {
+        if (liveMode) videoFollowing = false;
         if (animActive) pauseAnim();
-        setPredVisible(false);
-        calcRange();
-        if (timeRange.end > timeRange.start) {
-            const ts = timeRange.start + parseFloat(e.target.value)/100*(timeRange.end-timeRange.start);
-            animStep(ts);
-                animElapsed = ts - timeRange.start;
-            updateStats(ts);
-            const cur = document.getElementById('timeCurrent');
-            if (cur) cur.textContent = ts.toFixed(1) + 's';
-        }
+        seek(Number(e.target.value) / 100 * (timeRange.end - timeRange.start));
+    });
+
+    document.getElementById('liveFollowBtn')?.addEventListener('click', () => {
+        pauseAnim();
+        videoFollowing = true;
+        if (videoPending) applyVideoData(videoPending);
+        seek(timeRange.end - timeRange.start);
+        updateFollow();
     });
 
     bindCoordTooltip(renderer, camera, lines, predLines, 'coordTooltip');
-    bindResize(camera, renderer, labelRenderer);
+    bindResize(camera, renderer, labelRenderer, fitCameraToData);
 }
 
 
@@ -680,4 +718,87 @@ function bindKeyboard() {
 // ═══════════════════════════════════════════
 // 启动
 // ═══════════════════════════════════════════
+let revision, videoTarget, videoFollowing = true, videoPending = null, liveStatus;
+const liveLabels = {running: '实时', paused: '已暂停', completed: '已结束', stale: '连接超时',
+    waiting: '等待连接', error: '已中断', unavailable: '不可用'};
+
+function updateFollow() {
+    const btn = document.getElementById('liveFollowBtn');
+    const end = videoPending ? Math.max(...Object.values(videoPending.methods).map(m => m.timestamps.at(-1) || 0)) : timeRange.end;
+    const lag = Math.max(0, end - timeRange.start - animElapsed);
+    btn.disabled = videoFollowing;
+    btn.textContent = videoFollowing ? liveLabels[liveStatus] || '等待中' : '回到实时';
+    btn.dataset.live = String(videoFollowing && liveStatus === 'running');
+    if (!videoFollowing) document.getElementById('timeCurrent').textContent = '−' + lag.toFixed(1) + 's';
+}
+
+async function saveSession(button, sid) {
+    button.disabled = true;
+    try {
+        const response = await fetch('/api/video/archive', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({session_id: sid})
+        });
+        const result = await response.json();
+        if (!result.success) throw new Error(result.error);
+        toast.success('已保存 ' + result.count + ' 点，可在数据页载入');
+    } catch (err) { toast.error(err.message); }
+    finally { button.disabled = false; }
+}
+
+function applyVideoData(data) {
+    for (const [id, method] of Object.entries(data.methods)) {
+        method.visible = detectionMethods[id]?.visible ?? true;
+        document.querySelector('#stat-' + id + ' header span:last-child').textContent = method.points.length + ' 点';
+    }
+    detectionMethods = data.methods;
+    videoPending = null;
+    refreshAll();
+    calcRange();
+    updateStats();
+    seek(timeRange.end - timeRange.start);
+    const target = data.sessions.map(s => s.session_id + '/' + s.track_id).join(',');
+    if (detectionMethods.synthetic.points.length && videoTarget !== target) {
+        fitCameraToData();
+        videoTarget = target;
+    }
+}
+
+async function pollVideo() {
+    const status = document.getElementById('videoStatus');
+    try {
+        if (document.hidden) return;
+        const response = await fetch('/api/video/trajectory?revision=' + (revision || ''));
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        if (data.source !== 'video' || (data.methods &&
+            Object.keys(data.methods).sort().join() !== Object.keys(detectionMethods).sort().join())) {
+            location.reload();
+            return;
+        }
+        liveStatus = data.status;
+        status.textContent = data.sessions.map(s => detectionMethods[s.platform_id].name + ' · ' + liveLabels[s.status]).join('　');
+        if (data.methods) {
+            const box = document.getElementById('sessionSave');
+            box.replaceChildren();
+            for (const s of data.sessions.filter(s => s.count)) {
+                const btn = document.createElement('button');
+                btn.className = 'btn btn-secondary btn-sm';
+                btn.textContent = '保存' + detectionMethods[s.platform_id].name + '轨迹';
+                btn.onclick = () => saveSession(btn, s.session_id);
+                box.append(btn);
+            }
+            videoPending = data;
+            if (videoFollowing) applyVideoData(data);
+            revision = data.revision;
+        }
+        updateFollow();
+    } catch (error) {
+        status.textContent = '同步失败，正在重试…';
+        console.warn('视频轨迹刷新失败', error);
+    } finally {
+        setTimeout(pollVideo, 1000);
+    }
+}
+
 init();

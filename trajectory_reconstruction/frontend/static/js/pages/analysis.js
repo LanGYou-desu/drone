@@ -18,8 +18,22 @@
     const PRIORITY_TEXT = { 1: '立即', 2: '优先', 3: '建议', 4: '常规' };
     const PRIORITY_COLOR = { 1: '#ff4d4f', 2: '#ff9f43', 3: '#f6c445', 4: '#52c41a' };
 
+    const style = getComputedStyle(document.documentElement);
+    const token = name => style.getPropertyValue('--' + name).trim();
+    const axisColor = token('text-secondary');
+    const gridColor = token('border-default');
+    const tipBackground = token('bg-elevated');
+    const tipText = token('text-primary');
     const charts = {};
     let allData = {};
+    const hiddenCurves = new Set();
+
+    // 浅色背景下加深曲线和配套图例，不改变平台的颜色设置。
+    function curveColor(color) {
+        if (document.documentElement.dataset.theme !== 'light' || !/^#[0-9a-f]{6}$/i.test(color)) return color;
+        return '#' + color.slice(1).replace(/../g, channel =>
+            Math.round(parseInt(channel, 16) * 0.68).toString(16).padStart(2, '0'));
+    }
 
     function chart(id) {
         if (!charts[id]) charts[id] = echarts.init($(id));
@@ -60,34 +74,54 @@
         for (const [mid, info] of Object.entries(allData)) {
             if (!LEGEND_ORDER.includes(mid)) items.push([mid, info]);
         }
-        el.innerHTML = items.map(([id, info]) =>
-            '<div class="legend-item"><span class="legend-dot" style="background:' + info.color
-            + ';color:' + info.color + ';"></span>' + info.name + '</div>').join('');
+        el.replaceChildren();
+        if (items.every(([id]) => hiddenCurves.has(id))) hiddenCurves.clear();
+        for (const [id, info] of items) {
+            const item = document.createElement('button');
+            item.type = 'button';
+            item.title = '切换' + info.name + '曲线';
+            item.setAttribute('aria-pressed', String(!hiddenCurves.has(id)));
+            item.addEventListener('click', () => {
+                if (hiddenCurves.has(id)) hiddenCurves.delete(id);
+                else hiddenCurves.add(id);
+                item.setAttribute('aria-pressed', String(!hiddenCurves.has(id)));
+                renderCharts();
+            });
+            item.className = 'legend-item';
+            const dot = document.createElement('span');
+            dot.className = 'legend-dot';
+            dot.style.backgroundColor = dot.style.color = curveColor(info.color);
+            item.append(dot, info.name);
+            el.append(item);
+        }
+        if (!items.length) el.textContent = '暂无可显示的轨迹';
     }
 
     function baseAxis(name, unit) {
         return {
             tooltip: {
-                trigger: 'axis', backgroundColor: '#21262d', borderColor: '#30363d',
-                textStyle: { color: '#e6edf3', fontSize: 12 },
+                trigger: 'axis', confine: true, backgroundColor: tipBackground, borderColor: gridColor,
+                textStyle: { color: tipText, fontSize: 12 },
                 valueFormatter: v => (v != null ? Number(v).toFixed(2) : '-'),
             },
-            grid: { top: 12, bottom: 28, left: 8, right: 18, containLabel: true },
+            grid: { top: 34, bottom: 28, left: 14, right: 18, containLabel: true },
             xAxis: {
-                type: 'value', axisLabel: { color: '#8b949e', fontSize: 9 },
-                axisLine: { lineStyle: { color: '#30363d' } }, splitLine: { show: false },
+                type: 'value', name: '时间 (s)', nameLocation: 'middle', nameGap: 23,
+                nameTextStyle: { color: axisColor, fontSize: 11 },
+                axisLabel: { color: axisColor, fontSize: 10, hideOverlap: true },
+                axisLine: { lineStyle: { color: gridColor } }, splitLine: { show: false },
             },
             yAxis: {
                 type: 'value', name: name + (unit ? ' (' + unit + ')' : ''),
-                nameTextStyle: { color: '#8b949e', fontSize: 10 },
-                axisLabel: { color: '#8b949e', fontSize: 10 },
-                splitLine: { lineStyle: { color: '#21262d' } },
+                nameTextStyle: { color: axisColor, fontSize: 10 },
+                axisLabel: { color: axisColor, fontSize: 10 },
+                splitLine: { lineStyle: { color: gridColor } },
             },
         };
     }
 
     function seriesFor(field) {
-        return Object.entries(allData).map(([id, info]) => ({
+        return Object.entries(allData).filter(([id]) => !hiddenCurves.has(id)).map(([, info]) => ({
             name: info.name,
             type: 'line',
             symbol: 'none',
@@ -95,8 +129,8 @@
             data: (info.time_steps || [])
                 .map((t, i) => [t, (info[field] || [])[i]])
                 .filter(p => p[1] != null),
-            lineStyle: { color: info.color, width: 2 },
-            itemStyle: { color: info.color },
+            lineStyle: { color: curveColor(info.color), width: 2 },
+            itemStyle: { color: curveColor(info.color) },
         }));
     }
 
@@ -110,6 +144,10 @@
         for (const [id, name, unit, field] of defs) {
             const opt = baseAxis(name, unit);
             opt.series = seriesFor(field);
+            if (!opt.series.length) {
+                opt.title = { text: Object.keys(allData).length ? '点击图例显示曲线' : '暂无数据',
+                    left: 'center', top: 'middle', textStyle: { color: axisColor, fontSize: 13 } };
+            }
             chart(id).setOption(opt, true);
         }
     }
@@ -174,11 +212,11 @@
                 },
                 pointer: { width: 4, length: '62%', itemStyle: { color: 'auto' } },
                 axisTick: { show: false }, splitLine: { show: false }, axisLabel: { show: false },
-                anchor: { show: true, size: 8, itemStyle: { color: '#8b949e' } },
+                anchor: { show: true, size: 8, itemStyle: { color: axisColor } },
                 title: { show: false },
                 detail: {
                     valueAnimation: true, fontSize: 28, offsetCenter: [0, '42%'],
-                    color: color || '#e6edf3', formatter: v => v.toFixed(0),
+                    color: color || tipText, formatter: v => v.toFixed(0),
                 },
                 data: [{ value: score }],
             }],
@@ -226,20 +264,20 @@
         }
         chart('riskTimeline').setOption({
             tooltip: {
-                trigger: 'axis', backgroundColor: '#21262d', borderColor: '#30363d',
-                textStyle: { color: '#e6edf3', fontSize: 12 },
+                trigger: 'axis', confine: true, backgroundColor: tipBackground, borderColor: gridColor,
+                textStyle: { color: tipText, fontSize: 12 },
             },
-            grid: { top: 26, bottom: 30, left: 42, right: 18 },
+            grid: { top: 30, bottom: 44, left: 35, right: 16 },
             xAxis: {
-                type: 'value', name: '时间 (s)', nameTextStyle: { color: '#8b949e', fontSize: 10 },
-                axisLabel: { color: '#8b949e', fontSize: 10 },
-                axisLine: { lineStyle: { color: '#30363d' } }, splitLine: { show: false },
+                type: 'value', name: '时间 (s)', nameLocation: 'middle', nameGap: 24, nameTextStyle: { color: axisColor, fontSize: 10 },
+                axisLabel: { color: axisColor, fontSize: 10 },
+                axisLine: { lineStyle: { color: gridColor } }, splitLine: { show: false },
             },
             yAxis: {
                 type: 'value', min: 0, max: 100, name: '风险分',
-                nameTextStyle: { color: '#8b949e', fontSize: 10 },
-                axisLabel: { color: '#8b949e', fontSize: 10 },
-                splitLine: { lineStyle: { color: '#21262d' } },
+                nameTextStyle: { color: axisColor, fontSize: 10 },
+                axisLabel: { color: axisColor, fontSize: 10 },
+                splitLine: { lineStyle: { color: gridColor } },
             },
             series: [{
                 type: 'line', smooth: true, symbol: 'none', data,

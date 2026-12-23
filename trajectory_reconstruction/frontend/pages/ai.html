@@ -17,7 +17,7 @@
         word-break: break-word;
     }
     .ai-output-box:empty::after {
-        content: '选择左侧平台后点击生成，AI 将分析轨迹并输出捕捉策略';
+        content: '生成的内容会显示在这里';
         color: var(--text-tertiary);
     }
     .save-bar {
@@ -50,8 +50,7 @@
             <div id="platformChecklist">
                 {% for id, m in methods_data.items() %}
                 <label class="list-item" style="cursor:pointer;">
-                    <input type="checkbox" checked value="{{ id }}" class="ai-platform-check"
-                           style="width:auto;">
+                    <input type="checkbox" checked value="{{ id }}" class="ai-platform-check">
                     <span class="legend-dot" style="background:{{ m.color }};color:{{ m.color }};"></span>
                     <span>{{ m.name }}</span>
                     <span style="font-size:0.7rem;color:var(--text-secondary);">
@@ -68,7 +67,7 @@
         <!-- AI 建议输出 -->
         <div class="card">
             <div class="card-header"><h3>策略建议</h3></div>
-            <div class="ai-output-box" id="aiOutput"></div>
+            <div class="ai-output-box" id="aiOutput" role="status"></div>
             <div class="save-bar" id="saveBar" style="display:none;">
                 <button class="btn btn-primary-green btn-sm" id="saveReportBtn" style="width:auto;margin:0;">
                     {{ icon_download() }} 保存报告

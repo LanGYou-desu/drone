@@ -43,7 +43,7 @@ class Track:
         self.confidences.append(conf)
         self.timestamps.append(ts)
         self.last_seen = ts
-        if not self.first_seen:
+        if len(self.timestamps) == 1:
             self.first_seen = ts
         self.frames_since_update = 0
 
@@ -71,7 +71,7 @@ class Track:
             "is_active": self.is_active,
             "latest_bbox": self.bboxes[-1] if self.bboxes else [],
             "latest_position": self.positions[-1] if self.positions else [],
-            "duration": round(self.last_seen - self.first_seen, 2) if self.first_seen else 0,
+            "duration": round(self.last_seen - self.first_seen, 2) if self.timestamps else 0,
         }
 
 
@@ -145,7 +145,7 @@ class MultiTracker:
             当前帧活跃的 Track 列表
         """
         self._frame_count += 1
-        ts = timestamp or (frame_id / 30.0)  # 假设 30fps
+        ts = timestamp if timestamp is not None else (frame_id / 30.0)  # 假设 30fps
 
         # 标记所有现有 track 为"本帧未更新"
         for t in self._tracks.values():
@@ -160,7 +160,7 @@ class MultiTracker:
             best_iou = 0.0
 
             for tid, track in self._tracks.items():
-                if tid in matched_track_ids:
+                if tid in matched_track_ids or not track.is_active or track.class_id != det.class_id:
                     continue
                 if not track.bboxes:
                     continue
@@ -215,7 +215,7 @@ class MultiTracker:
             tracks = tracker.update_from_ultralytics(results, frame_id, timestamp)
         """
         self._frame_count += 1
-        ts = timestamp or (frame_id / 30.0)
+        ts = timestamp if timestamp is not None else (frame_id / 30.0)
 
         if results is None or results[0].boxes is None:
             for t in self._tracks.values():
@@ -277,6 +277,16 @@ class MultiTracker:
         """为指定 track 添加三角测量后的 3D 坐标（含时间戳）"""
         if track_id in self._tracks:
             self._tracks[track_id].add_point_3d(x, y, z, ts)
+
+    def trim_live(self, keep_id, limit=600):
+        """保留主目标的最后一段历史，释放失效目标。"""
+        for tid, track in list(self._tracks.items()):
+            if not track.is_active and tid != keep_id:
+                del self._tracks[tid]
+                continue
+            for values in (track.positions, track.timestamps_3d, track.positions_2d,
+                           track.timestamps, track.bboxes, track.confidences):
+                del values[:-limit]
 
     def get_track(self, track_id: int) -> Optional[Track]:
         return self._tracks.get(track_id)

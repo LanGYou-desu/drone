@@ -61,16 +61,21 @@
 
 {% block content %}
 
-<div class="page">
+<div class="page analysis-page">
     <div class="page-header">
         <h1>{{ icon_chart() }} 轨迹分析与智能评估</h1>
-        <p>六因子风险分级与处置建议 · 最佳捕捉时机 · 运动学指标（共用同一条重建轨迹与预测）</p>
+        <p>查看综合轨迹的评估结果、数据质量和运动变化</p>
     </div>
 
-    <div class="legend-row" id="legend"></div>
+    <nav class="section-links" aria-label="分析分区">
+        <a href="#assessment">评估概览</a>
+        <a href="#timeline">风险时间线</a>
+        <a href="#quality">数据质量</a>
+        <a href="#motion">运动曲线</a>
+    </nav>
 
     <!-- ① 评估结论 + 参数 -->
-    <div class="grid grid-2 section-gap">
+    <div class="grid grid-2 section-gap" id="assessment">
         <div class="card">
             <div class="card-header"><h3>{{ icon_activity() }} 风险总分</h3></div>
             <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;">
@@ -123,7 +128,7 @@
     </div>
 
     <!-- ② 时间线 -->
-    <div class="card section-gap">
+    <div class="card section-gap" id="timeline">
         <div class="card-header"><h3>{{ icon_chart() }} 风险时间线</h3></div>
         <div id="riskTimeline" style="height:240px;"></div>
     </div>
@@ -141,7 +146,7 @@
     </div>
 
     <!-- ④ 证据 + 预测 -->
-    <div class="grid grid-2 section-gap">
+    <div class="grid grid-2 section-gap" id="quality">
         <div class="card">
             <div class="card-header"><h3>{{ icon_search() }} 证据质量与传感器状态</h3></div>
             <div id="evidenceBox" style="font-size:0.78rem;color:var(--text-secondary);">等待评估…</div>
@@ -159,6 +164,10 @@
     </div>
 
     <!-- ⑥ 运动学图表 -->
+    <div id="motion" class="chart-heading">
+        <h2>运动曲线</h2>
+        <div class="legend-row" id="legend"></div>
+    </div>
     <div class="chart-grid">
         <div class="chart-card">
             <h3>高度变化曲线</h3>

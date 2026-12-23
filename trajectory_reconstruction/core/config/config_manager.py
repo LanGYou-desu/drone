@@ -190,7 +190,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         'prediction_points': 10,
     },
     'detection': {
-        'model': 'models/yolo/yolov8n.pt',
+        'input_source': 'file', 'camera_mode': 'stereo', 'stream_routing': 'auto',
+        'stream_profiles': {
+            'visible': {'enabled': True, 'camera_mode': 'stereo', 'source_a': '', 'source_b': '', 'platform_value': 'visible'},
+            'infrared': {'enabled': False, 'camera_mode': 'stereo', 'source_a': '', 'source_b': '', 'platform_value': 'infrared'},
+            'radar': {'enabled': False, 'camera_mode': 'stereo', 'source_a': '', 'source_b': '', 'platform_value': 'radar'},
+            'self': {'enabled': False, 'camera_mode': 'stereo', 'source_a': '', 'source_b': '', 'platform_value': 'self'},
+        },
+        'model': 'models/yolo/detect.pt',
         'confidence_threshold': 0.5,
         'nms_threshold': 0.45,
         'frame_interval': 3,
@@ -198,7 +205,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         'input_width': 640,
         'input_height': 640,
         'device': 'cpu',
-        'auto_save': False,
+        'auto_save': True,
         'target_classes': [0],
         'target_class_id': 0,
     },
@@ -236,6 +243,19 @@ def _validate_config(cfg: dict) -> dict:
     for key in DEFAULT_CONFIG:
         if key not in cfg:
             cfg[key] = DEFAULT_CONFIG[key]
+
+    # 检测输入字段向后兼容旧配置
+    cfg.setdefault('detection', {})
+    for key in ('input_source', 'camera_mode', 'stream_routing'):
+        cfg['detection'].setdefault(key, DEFAULT_CONFIG['detection'][key])
+    default_profiles = DEFAULT_CONFIG['detection']['stream_profiles']
+    profiles = cfg['detection'].setdefault('stream_profiles', {})
+    for pid, profile in default_profiles.items():
+        if not isinstance(profiles.get(pid), dict):
+            profiles[pid] = dict(profile)
+        else:
+            for key, value in profile.items():
+                profiles[pid].setdefault(key, value)
 
     # 确保 ai 子字段
     for key in DEFAULT_CONFIG['ai']:

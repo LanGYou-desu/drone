@@ -1,0 +1,36 @@
+{% from "icons.html" import icon_activity, icon_play, icon_pause %}
+{% macro platform_stats(methods_data, prediction=false) %}
+    <details class="overlay-panel stats" open>
+        <summary>{{ icon_activity('18px') }} 平台状态{% if not prediction %}<small id="frameStatus">各平台末帧</small>{% endif %}</summary>
+        <div id="platformStats">
+            {% for id, m in methods_data.items() %}
+            <section id="stat-{{ id }}" {% if not m.visible %}hidden{% endif %}>
+                <header>
+                    <span class="legend-dot" style="background:{{ m.color }};color:{{ m.color }};"></span>
+                    <strong>{{ m.name }}</strong>
+                    <span>{{ m.points|length }} 点</span>
+                </header>
+                <div class="metrics">
+                    <span>水平速度<b>—</b></span>
+                    <span>高度<b>—</b></span>
+                    <span>航向<b>—</b></span>
+                </div>
+                {% if prediction %}<div id="pred-{{ id }}" class="result"></div>{% endif %}
+            </section>
+            {% endfor %}
+        </div>
+    </details>
+{% endmacro %}
+
+{% macro playback_controls(slider, current, end) %}
+            <button class="btn btn-primary btn-sm" id="playBtn"><span>{{ icon_play() }} 播放</span><span hidden>{{ icon_pause() }} 暂停</span></button>
+            <select id="speedSelect" aria-label="播放速度">
+                {% for speed in (0.5, 1, 2, 4) %}
+                <option value="{{ speed }}" {% if speed == 1 %}selected{% endif %}>{{ speed }}×</option>
+                {% endfor %}
+            </select>
+            <span id="{{ current }}">0.00s</span>
+            <input type="range" id="{{ slider }}" class="time-slider" aria-label="播放进度" min="0" max="100" value="0" step="0.01">
+            <span id="{{ end }}">0.00s</span>
+            {% if live_mode %}<button class="btn btn-secondary btn-sm" id="liveFollowBtn" disabled>等待中</button>{% endif %}
+{% endmacro %}

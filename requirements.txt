@@ -3,6 +3,7 @@ requests
 pywebview
 ultralytics
 opencv-python
+cv2-enumerate-cameras>=1.4,<2
 numpy
 tqdm
 matplotlib

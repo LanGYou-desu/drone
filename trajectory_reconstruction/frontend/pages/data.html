@@ -9,55 +9,51 @@
         <p>轨迹数据的上传、备份、恢复与清理</p>
     </div>
 
-    <div class="grid grid-3" style="margin-bottom:20px;">
-        <!-- 上传 -->
-        <div class="card">
-            <div class="card-header"><h3>{{ icon_upload() }} 上传数据</h3></div>
-            <div id="dropZone" class="drop-zone" style="padding:10px 12px;min-height:70px;">
-                {{ icon_upload('1.1em') }}
-                <p style="margin:1px 0;font-weight:600;font-size:0.78rem;">拖拽 .dat 文件到此处</p>
-                <p style="font-size:0.66rem;color:var(--text-tertiary);margin:0;">每行: x y z t</p>
-                <input type="file" id="dataFile" accept=".dat,.txt" style="display:none;">
-                <div style="display:flex;gap:6px;margin-top:4px;">
-                    <button class="btn btn-secondary btn-sm" onclick="document.getElementById('dataFile').click()" style="flex:1;">
-                        {{ icon_folder() }} 浏览文件
+    <div class="grid grid-3 data-actions">
+        <section class="card">
+            <div class="card-header"><h3>{{ icon_upload() }} 导入轨迹</h3></div>
+            <div id="dropZone" class="drop-zone">
+                {{ icon_upload() }}
+                <strong>拖入 DAT 或 TXT 文件</strong>
+                <span>每行按空格分隔 x y z t</span>
+                <input type="file" id="dataFile" accept=".dat,.txt" hidden>
+                <div id="fileInfo" role="status"></div>
+                <div class="file-actions">
+                    <button class="btn btn-secondary btn-sm" onclick="document.getElementById('dataFile').click()">
+                        {{ icon_folder() }} 选择文件
                     </button>
-                    <button class="btn btn-primary btn-sm" id="uploadBtn" style="flex:1;" disabled>上传为自选平台</button>
+                    <button class="btn btn-primary btn-sm" id="uploadBtn" disabled>上传为自选平台</button>
                 </div>
             </div>
-            <div id="fileInfo" style="margin-top:4px;font-size:0.7rem;color:var(--text-secondary);display:none;"></div>
-        </div>
-
-        <!-- 数据更新 -->
-        <div class="card">
-            <div class="card-header"><h3>{{ icon_refresh() }} 数据更新</h3></div>
-            <p style="font-size:0.78rem;color:var(--text-secondary);margin-bottom:8px;">
-                更新最新数据
-            </p>
-            <div style="display:flex;flex-direction:column;gap:8px;">
-                <button class="btn btn-primary" id="refreshBtn" style="width:60%;">{{ icon_refresh() }} 更新全部数据</button>
-                <button class="btn btn-danger" id="clearAllBtn" style="width:60%;">{{ icon_trash() }} 清理全部数据</button>
-            </div>
-        </div>
-
-        <!-- 备份管理 -->
-        <div class="card">
-            <div class="card-header"><h3>{{ icon_disc() }} 备份管理</h3></div>
-            <div style="display:flex;flex-direction:column;gap:8px;">
-                <button class="btn btn-primary" id="createBackupBtn" style="width:60%;">{{ icon_camera() }} 立即备份</button>
-                <button class="btn btn-primary" id="restoreAllBtn" style="width:60%;">{{ icon_refresh() }} 一键恢复最新</button>
-                <button class="btn btn-primary" id="listBackupsBtn" style="width:60%;">{{ icon_list() }} 查看备份列表</button>
-            </div>
-        </div>
+        </section>
+        <section class="card">
+            <div class="card-header"><h3>{{ icon_disc() }} 备份与恢复</h3></div>
+            <p>保存当前轨迹快照，或选择已有快照恢复数据。</p>
+            <button class="btn btn-primary" id="createBackupBtn">{{ icon_camera() }} 立即备份</button>
+            <button class="btn" id="listBackupsBtn">{{ icon_list() }} 查看备份列表</button>
+            <button class="btn" id="restoreAllBtn">{{ icon_refresh() }} 恢复最新备份</button>
+        </section>
+        <section class="card">
+            <div class="card-header"><h3>{{ icon_refresh() }} 数据维护</h3></div>
+            <p>重新加载会读取当前平台文件，并清空自选轨迹与预测结果。</p>
+            <button class="btn" id="refreshBtn">{{ icon_refresh() }} 重新加载平台数据</button>
+            <p>清理前，系统会自动备份当前数据。</p>
+            <button class="btn btn-danger" id="clearAllBtn">{{ icon_trash() }} 清理全部数据</button>
+        </section>
     </div>
+
+    <section class="card" id="videoRecordsCard">
+        <div class="card-header"><h3>{{ icon_folder() }} 已保存的平台轨迹</h3><span class="input-note">每个目标独立保存，可载入总览后继续分析和预测</span></div>
+        <div id="videoRecords"><span class="input-note">正在读取记录…</span></div>
+    </section>
 
     <!-- 数据概览表格 -->
     <div class="card">
         <div class="card-header">
             <h3>{{ icon_table() }} 当前数据概览</h3>
-            <span id="dataTimestamp" style="font-size:0.75rem;color:var(--text-secondary);">更新于 --:--:--</span>
+            <span id="dataTimestamp">{{ methods_data|length }} 个平台 · 页面加载于 <time></time></span>
         </div>
-        <div class="table-wrap">
+        <div class="table-wrap" tabindex="0" aria-label="各平台数据，可横向滚动">
             <table>
                 <thead>
                     <tr>
@@ -80,6 +76,8 @@
                         <td>{% if m.points and m.points|length > 0 %}({{ "%.1f"|format(m.points[0][0]) }}, {{ "%.1f"|format(m.points[0][1]) }}, {{ "%.1f"|format(m.points[0][2]) }}){% else %}--{% endif %}</td>
                         <td>{% if m.points and m.points|length > 0 %}({{ "%.1f"|format(m.points[-1][0]) }}, {{ "%.1f"|format(m.points[-1][1]) }}, {{ "%.1f"|format(m.points[-1][2]) }}){% else %}--{% endif %}</td>
                     </tr>
+                    {% else %}
+                    <tr><td colspan="7">暂无平台，请先在设置中启用平台。</td></tr>
                     {% endfor %}
                 </tbody>
             </table>
@@ -87,10 +85,9 @@
     </div>
 
     <!-- 备份列表模态框 -->
-    <div id="backupModal" class="modal-overlay" style="display:none;">
-        <div class="modal">
+    <dialog id="backupModal" aria-labelledby="backupTitle" class="modal">
             <div style="display:flex;align-items:center;justify-content:space-between;">
-                <h3>备份文件列表</h3>
+                <h3 id="backupTitle">备份文件列表</h3>
                 <button class="btn btn-secondary btn-sm" id="selectAllBtn">全选</button>
             </div>
             <div class="modal-body" id="backupList"></div>
@@ -105,17 +102,11 @@
                 <button class="btn btn-danger" id="deleteSelectedBtn" disabled>删除选中</button>
                 <button class="btn btn-secondary" id="closeModalBtn">关闭</button>
             </div>
-        </div>
-    </div>
+    </dialog>
 </div>
 
 {% endblock %}
 
 {% block scripts %}
-<script>
-    window._PAGE_DATA_ = {
-        methodsData: {{ methods_data | tojson }}
-    };
-</script>
 <script type="module" src="/static/js/pages/data.js?v={{ app_version }}"></script>
 {% endblock %}

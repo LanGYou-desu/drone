@@ -139,6 +139,15 @@
         "input_height": 960,
         "device": "cuda:0",
         "auto_save": true,
+        "input_source": "file",
+        "camera_mode": "stereo",
+        "stream_routing": "auto",
+        "stream_profiles": {
+            "visible": {"enabled": true, "input_source": "stream", "device_a": "", "device_b": "", "camera_mode": "stereo", "source_a": "", "source_b": "", "platform_value": "visible"},
+            "infrared": {"enabled": false, "input_source": "stream", "device_a": "", "device_b": "", "camera_mode": "stereo", "source_a": "", "source_b": "", "platform_value": "infrared"},
+            "radar": {"enabled": false, "input_source": "stream", "device_a": "", "device_b": "", "camera_mode": "stereo", "source_a": "", "source_b": "", "platform_value": "radar"},
+            "self": {"enabled": false, "input_source": "stream", "device_a": "", "device_b": "", "camera_mode": "stereo", "source_a": "", "source_b": "", "platform_value": "self"}
+        },
         "target_classes": [
             0
         ],

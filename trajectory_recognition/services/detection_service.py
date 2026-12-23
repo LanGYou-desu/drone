@@ -5,11 +5,11 @@
 每个会话在后台线程中运行检测流水线。
 """
 
-import json
 import math
 import os
 import threading
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
@@ -27,6 +27,7 @@ _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 class SessionStatus(str, Enum):
     IDLE = "idle"
     RUNNING = "running"
+    STOPPING = "stopping"
     PAUSED = "paused"
     COMPLETED = "completed"
     ERROR = "error"
@@ -50,6 +51,19 @@ class DetectionSession:
     error_message: str = ""
     config_snapshot: dict = field(default_factory=dict)
     stereo_params: dict = field(default_factory=dict)
+    skipped_pairs: int = 0
+    router: Optional[object] = field(default=None, repr=False)
+    routing_mode: str = "endpoint"
+    stream_error: Optional[Exception] = None
+    rejected: int = 0
+    paired: int = 0
+    group_id: str = ""
+    skew_ms: float = 0
+    primary: Optional[object] = field(default=None, repr=False)
+    synced_points: int = 0
+    sync_error: str = ""
+    lock: object = field(default_factory=threading.RLock, repr=False)
+    uploads: Optional[object] = field(default=None, repr=False)
 
     # 非序列化：运行时对象
     _detector: Optional[object] = field(default=None, repr=False)
@@ -79,8 +93,18 @@ class DetectionSession:
             "track_count": self.track_count,
             "points_3d": self.points_3d,
             "platform_id": self.platform_id,
-            "source_a": self.source_a,
-            "source_b": self.source_b,
+            "input_source": self.config_snapshot["detection"]["input_source"],
+            "camera_mode": self.config_snapshot["detection"]["camera_mode"],
+            "auto_save": self.config_snapshot["detection"].get("auto_save", True),
+            "skipped_pairs": self.skipped_pairs,
+            "routing_mode": self.routing_mode,
+            "rejected": self.rejected,
+            "paired": self.paired,
+            "group_id": self.group_id,
+            "skew_ms": self.skew_ms,
+            "primary_id": self.primary.track_id if self.primary else None,
+            "synced_points": self.synced_points,
+            "sync_error": self.sync_error,
             "duration": round(self.duration, 1),
             "error": self.error_message,
         }
@@ -90,77 +114,111 @@ class DetectionSession:
 
 _sessions: dict[str, DetectionSession] = {}
 _active_session_id: Optional[str] = None
-_sessions_lock = threading.Lock()  # 保护 _sessions 和 _active_session_id 的并发访问
+_sessions_lock = threading.RLock()
+_groups: dict[str, dict] = {}
 
 
 def _load_config():
-    """加载全局配置"""
-    try:
-        config_path = os.path.join(_PROJECT_ROOT, "config.json")
-        with open(config_path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except FileNotFoundError:
-        print(f"[WARN] 配置文件不存在: {config_path}")
-        return {}
-    except Exception as e:
-        print(f"[ERR] 加载配置失败: {e}")
-        return {}
+    from trajectory_reconstruction.core.config.config_manager import ensure_config
+    return ensure_config()
 
 
-def create_session(
-    source_a: str,
-    source_b: str,
-    platform_id: str = "visible",
-    config: Optional[dict] = None,
-) -> DetectionSession:
-    """创建双目检测会话"""
-    cfg = _load_config()
-    det_cfg = cfg.get("detection", {})
-    platforms = cfg.get("platforms", {})
-
+def _session(cfg, a, b, pid, options, uploads=None, router=None, group_id=""):
     session = DetectionSession(
-        source_a=source_a,
-        source_b=source_b,
-        platform_id=platform_id,
-        config_snapshot={
-            **(config or {}),
-            "detection": det_cfg,
-            "platforms": platforms,
-        },
-        stereo_params={},
+        source_a=a, source_b=b, platform_id=pid, uploads=uploads,
+        config_snapshot={"detection": {**cfg.get("detection", {}), **options},
+                         "platforms": cfg.get("platforms", {})},
+        status=SessionStatus.RUNNING, started_at=time.time(), router=router, group_id=group_id,
+        routing_mode="auto" if router else "endpoint",
+        _pause_event=threading.Event(), _stop_event=threading.Event(),
     )
-    _sessions[session.session_id] = session
+    session._pause_event.set()
+    session._thread = threading.Thread(target=_run_detection_pipeline, args=(session,), daemon=True)
     return session
 
 
-def start_detection(session_id: str) -> DetectionSession:
-    """在后台线程启动双目检测流水线"""
-    session = _sessions.get(session_id)
-    if session is None:
-        raise ValueError(f"会话不存在: {session_id}")
+def has_active_detection():
+    with _sessions_lock:
+        return any(s._thread.is_alive() for s in _sessions.values())
 
-    # 防止重复启动
-    if session.status == SessionStatus.RUNNING:
-        raise RuntimeError(f"会话已在运行中: {session_id}")
-    if session._thread is not None and session._thread.is_alive():
-        raise RuntimeError(f"会话的后台线程仍在运行: {session_id}")
 
+def _launch(sessions, router=None):
     global _active_session_id
-    _active_session_id = session_id
+    from trajectory_recognition.services.data_bridge import select_live_sessions
+    if has_active_detection():
+        raise RuntimeError("已有检测任务，请先停止并等待设备释放")
+    if sessions[0].config_snapshot["detection"].get("auto_save", True):
+        select_live_sessions(sessions)
+    _groups.clear()
+    _sessions.clear()
+    _sessions.update({s.session_id: s for s in sessions})
+    _active_session_id = sessions[0].session_id
+    try:
+        if router:
+            router.start(sessions)
+        for session in sessions:
+            session._thread.start()
+    except Exception:
+        for session in sessions:
+            session._stop_event.set()
+        if router:
+            router.close()
+        raise
 
-    session.status = SessionStatus.RUNNING
-    session.started_at = time.time()
-    session._pause_event = threading.Event()
-    session._pause_event.set()  # 初始非暂停
-    session._stop_event = threading.Event()
 
-    session._thread = threading.Thread(
-        target=_run_detection_pipeline,
-        args=(session,),
-        daemon=True,
-    )
-    session._thread.start()
-    return session
+def start_detection(source_a, source_b, platform_id, options, uploads=None):
+    with _sessions_lock:
+        session = _session(_load_config(), source_a, source_b, platform_id, options, uploads)
+        _launch([session])
+        return session
+
+
+def start_group(profiles, options, routing="auto"):
+    from trajectory_recognition.detection.stream_router import StreamRouter
+    with _sessions_lock:
+        cfg = _load_config()
+        router = StreamRouter(profiles, routing)
+        gid = uuid4().hex[:8]
+        sessions = []
+        for profile in profiles:
+            settings = dict(options, input_source=profile.get('input_source', 'stream'), camera_mode=profile['camera_mode'])
+            if profile.get("model"):
+                settings["model"] = profile["model"]
+            sessions.append(_session(cfg, None, None, profile["platform_id"], settings,
+                                     router=router, group_id=gid))
+        _launch(sessions, router)
+        group = {"group_id": gid, "routing_mode": routing,
+                 "sessions": {s.session_id: s for s in sessions}}
+        _groups[gid] = group
+        return group_to_dict(group)
+
+
+def get_group(group_id: str | None = None) -> dict | None:
+    with _sessions_lock:
+        if group_id:
+            return _groups.get(group_id)
+        return next(iter(_groups.values()), None)
+
+
+def group_to_dict(group: dict) -> dict:
+    sessions = list(group["sessions"].values())
+    statuses = [s.status.value for s in sessions]
+    status = next((key for key in ("running", "paused", "stopping", "error")
+                   if key in statuses), "completed")
+    return {"group_id": group["group_id"], "routing_mode": group["routing_mode"],
+            "status": status, "sessions": [s.to_dict() for s in sessions]}
+
+
+def control_group(group_id: str, action: str):
+    group = get_group(group_id) if group_id else None
+    if not group:
+        raise ValueError("流组不存在或已切换")
+    allowed = {"pause": ("running",), "resume": ("paused",), "stop": ("running", "paused")}
+    for session in group["sessions"].values():
+        with session.lock:
+            if session.status.value in allowed[action]:
+                control_detection(session, action)
+    return group_to_dict(group)
 
 
 # BBOX 颜色（按类别）
@@ -183,11 +241,6 @@ def _draw_bboxes(image, detections):
         cv2.putText(image, label, (x1 + 2, y1 - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1)
 
 
-# IoU 计算统一使用 tracker 中的实现
-from trajectory_recognition.detection.tracker import MultiTracker
-_compute_iou = MultiTracker._compute_iou
-
-
 def _to_world(pt3d, platform_pos):
     """将相机局部坐标转换为世界坐标
 
@@ -195,8 +248,7 @@ def _to_world(pt3d, platform_pos):
     输出: 世界坐标系 (X=右 Y=↑ Z=前)
     步骤: Y轴翻转 → 平台旋转(extrinsic Yaw→Pitch→Roll) → 平台平移
     """
-    if not platform_pos:
-        return pt3d
+    platform_pos = platform_pos or {}
     x, y_down, z = pt3d
     pitch = math.radians(platform_pos.get("pitch", 0))
     yaw   = math.radians(platform_pos.get("yaw", 0))
@@ -230,198 +282,152 @@ def _to_world(pt3d, platform_pos):
     ]
 
 
-def _run_detection_pipeline(session: DetectionSession):
-    """
-    双目检测流水线（在后台线程中运行）:
+def _triangulator(platform, width, height):
+    from trajectory_recognition.detection.stereo import StereoTriangulator, StereoParams
+    from trajectory_recognition.detection.video_input import VideoError
+    params = StereoParams(**{key: platform[key] for key in (
+        "baseline", "fov_horizontal", "fov_vertical", "resolution_width",
+        "resolution_height", "focal_length_px") if key in platform})
+    if (params.baseline <= 0 or min(params.resolution_width, params.resolution_height) <= 0
+            or params.focal_length_px < 0 or not 0 < params.fov_horizontal < 180
+            or not 0 < params.fov_vertical < 180):
+        raise VideoError("请检查平台的基线、焦距、视场角和单眼分辨率")
+    if params.focal_length_px:
+        scale = width / params.resolution_width
+        if not math.isclose(scale, height / params.resolution_height, rel_tol=0.01):
+            raise VideoError("单眼画幅比例与标定不符，请更新分辨率和像素焦距")
+        params.focal_length_px *= scale
+    params.resolution_width, params.resolution_height = width, height
+    return StereoTriangulator(params)
 
-    VideoProcessor_A ─→ YOLODetector ─→ (左目 dets) ─┐
-                                                       ├→ match_detections → StereoTriangulator → _to_world → 3D tracks
-    VideoProcessor_B ─→ YOLODetector ─→ (右目 dets) ─┘
-    """
+
+def _update_tracks(session, a, left, right, stereo, platform):
+    config = session.config_snapshot["detection"]
+    tracker = session._tracker
+    tracks = tracker.update(left, a.index, a.timestamp)
+    # update 保存的是左目检测框本身，只关联本帧命中的目标。
+    by_box = {id(t.bboxes[-1]): t for t in tracks if not t.frames_since_update}
+    rows = []
+    matches = stereo.match_detections(left, right, target_class_id=config.get("target_class_id"))
+    for detection, _, point in matches:
+        track = by_box.get(id(detection.bbox))
+        if track is None or point is None:
+            continue
+        world = _to_world(point, platform)
+        if all(map(math.isfinite, world)):
+            track.add_point_3d(*world, ts=a.timestamp)
+            rows.append((track.track_id, a.timestamp, *world))
+            session.points_3d += 1
+    session.track_count = len(tracks)
+    current = session.primary
+    if (not current or not current.is_active or current.frames_since_update > 5
+            or a.timestamp - current.timestamps_3d[-1] > 2):
+        candidates = [t for t in tracks if t.timestamps_3d and t.timestamps_3d[-1] == a.timestamp]
+        session.primary = max(candidates, key=lambda t: len(t.positions), default=current)
+    if config["input_source"] != "file":
+        tracker.trim_live(session.primary.track_id if session.primary else None)
+    return rows
+
+
+def _sync(session):
+    from trajectory_recognition.services.data_bridge import publish_video
+    if session.config_snapshot["detection"].get("auto_save", True):
+        try:
+            publish_video(session)
+            session.sync_error = ""
+        except (OSError, ValueError):
+            session.sync_error = "同步失败，请检查 data/live 写入权限和磁盘空间"
+
+
+def _run_detection_pipeline(session):
+    from trajectory_recognition.detection.video_input import stereo_pairs, VideoError
+    from trajectory_recognition.detection.engine import YOLODetector
+    from trajectory_recognition.detection.tracker import MultiTracker
+
+    cfg = session.config_snapshot["detection"]
+    platform = session.config_snapshot["platforms"].get(session.platform_id, {})
+    from video_records import start_record, append_points
+    db = None
     try:
-        gen_a = gen_b = None  # 防止 finally 块 NameError
-        from trajectory_recognition.detection.preprocess import VideoProcessor
-        from trajectory_recognition.detection.engine import YOLODetector
-        from trajectory_recognition.detection.tracker import MultiTracker
-        from trajectory_recognition.detection.stereo import StereoTriangulator, StereoParams
-
-        det_cfg = session.config_snapshot.get("detection", {})
-        platforms = session.config_snapshot.get("platforms", {})
-        pid = session.platform_id
-        plat_cfg = platforms.get(pid, platforms.get("visible", {})) if platforms else {}
-
-        # 提取立体参数
-        stereo_keys = ["focal_length_px", "baseline", "fov_horizontal",
-                       "fov_vertical", "resolution_width", "resolution_height"]
-        stereo_cfg = {k: plat_cfg[k] for k in stereo_keys if k in plat_cfg}
-        session.stereo_params = stereo_cfg
-
-        # 提取位置朝向
-        platform_pos = {k: plat_cfg.get(k, 0) for k in ["pos_x", "pos_y", "pos_z", "pitch", "yaw", "roll"]}
-
-        # 目标类别 ID（用于双目匹配时的类别约束）
-        # 优先取显式配置，否则取 target_classes 的第一个值
-        target_class_id = det_cfg.get("target_class_id", None)
-        if target_class_id is None:
-            tc = det_cfg.get("target_classes", None)
-            if tc and len(tc) > 0:
-                target_class_id = tc[0]
-
-        # 初始化组件
+        db = start_record(session)
+        _sync(session)
+        path = os.path.join(_PROJECT_ROOT, cfg.get("model", "models/yolo/detect.pt"))
+        if not os.path.isfile(path):
+            raise VideoError("未找到检测模型，请在设置中选择本地 YOLO 权重")
         detector = YOLODetector(
-            model_path=det_cfg.get("model", "models/yolo/yolov8n.pt"),
-            confidence=det_cfg.get("confidence_threshold", 0.5),
-            nms_threshold=det_cfg.get("nms_threshold", 0.45),
-            device=det_cfg.get("device", "cpu"),
-            input_size=(
-                det_cfg.get("input_width", 640),
-                det_cfg.get("input_height", 640),
-            ),
-            target_classes=det_cfg.get("target_classes", None),
-            tracker_type=det_cfg.get("tracker", "bytetrack"),
+            model_path=path, confidence=cfg["confidence_threshold"],
+            nms_threshold=cfg.get("nms_threshold", 0.45), device=cfg.get("device", "cpu"),
+            input_size=(cfg.get("input_width", 640), cfg.get("input_height", 640)),
+            target_classes=cfg.get("target_classes", [0]),
         )
-        tracker = MultiTracker(
-            tracker_type=det_cfg.get("tracker", "bytetrack"),
-        )
-        session._tracker = tracker
-        stereo = StereoTriangulator(StereoParams(**stereo_cfg)) if stereo_cfg else None
-
-        frame_interval = det_cfg.get("frame_interval", 5)
-        proc_a = VideoProcessor(frame_interval=frame_interval)
-        proc_b = VideoProcessor(frame_interval=frame_interval)
-
-        # 获取视频信息 + 时间同步校验
-        info_a = proc_a.get_video_info(session.source_a)
-        info_b = proc_b.get_video_info(session.source_b)
-        session.total_frames = min(info_a["total_frames"], info_b["total_frames"])
-
-        # 检查帧率是否一致（时间同步的基本前提）
-        fps_a = info_a.get("fps", 0)
-        fps_b = info_b.get("fps", 0)
-        if abs(fps_a - fps_b) > 0.5:  # 允许 0.5fps 容差
-            print(f"[警告] 双目视频帧率不一致: A={fps_a}fps, B={fps_b}fps — 可能导致时间同步偏差")
-
-        # 预热
+        session._tracker = MultiTracker(tracker_type=cfg.get("tracker", "bytetrack"))
         detector.warmup()
-
-        # 双路同步提取帧
-        gen_a = proc_a.extract_frames(session.source_a)
-        gen_b = proc_b.extract_frames(session.source_b)
-
-        # 3D-track 关联的 IoU 阈值
-        ASSOCIATION_IOU_THRESHOLD = 0.3
-
-        while True:
-            # 检查停止/暂停
-            if session._stop_event.is_set():
-                break
-            session._pause_event.wait()
-
-            try:
-                frame_a = next(gen_a)
-                frame_b = next(gen_b)
-            except StopIteration:
-                break
-
-            session.current_frame_a = frame_a.frame_id
-            session.current_frame_b = frame_b.frame_id
-
-            # 时间同步校验：两帧时间戳相差过大时发出警告
-            time_diff = abs(frame_a.timestamp - frame_b.timestamp)
-            if time_diff > 0.1:  # 超过 100ms 视为不同步
-                print(f"[警告] 帧时间戳偏差较大: Δt={time_diff:.2f}s "
-                      f"(frame_a={frame_a.timestamp:.3f}, frame_b={frame_b.timestamp:.3f})")
-
-            # YOLO 检测（左右目分别推理）
-            dets_a = detector.detect(frame_a.image)
-            dets_b = detector.detect(frame_b.image)
-
-            # 在预览帧上绘制检测框 + 类别标签
-            _draw_bboxes(frame_a.image, dets_a)
-            _draw_bboxes(frame_b.image, dets_b)
-
-            # 缓存预览帧（JPEG 编码）
-            if cv2 is None:
-                raise ImportError("opencv-python 未安装")
-            _, buf_a = cv2.imencode('.jpg', frame_a.image, [cv2.IMWRITE_JPEG_QUALITY, 60])
-            _, buf_b = cv2.imencode('.jpg', frame_b.image, [cv2.IMWRITE_JPEG_QUALITY, 60])
-            session._frame_a = buf_a.tobytes()
-            session._frame_b = buf_b.tobytes()
-
-            # 跟踪（基于左目）
-            tracks = tracker.update(dets_a, frame_a.frame_id, frame_a.timestamp)
-
-            # 双目匹配 + 三角测量 + 世界坐标变换
-            if stereo and dets_a and dets_b:
-                matches = stereo.match_detections(dets_a, dets_b, target_class_id=target_class_id)
-                # 当前帧时间戳（用于 3D 点时间戳对齐）
-                frame_ts = frame_a.timestamp
-
-                for dl, dr, pt3d in matches:
-                    if pt3d is None:
-                        continue
-                    # 世界坐标变换
-                    pt3d = _to_world(pt3d, platform_pos)
-
-                    # 3D 点与 track 关联 — 使用 IoU 匹配代替固定像素阈值
-                    best_track = None
-                    best_iou = 0.0
-                    for track in tracks:
-                        if not track.bboxes:
-                            continue
-                        last_bbox = track.bboxes[-1]
-                        iou = _compute_iou(dl.bbox, last_bbox)
-                        if iou > best_iou:
-                            best_iou = iou
-                            best_track = track
-
-                    if best_track is not None and best_iou >= ASSOCIATION_IOU_THRESHOLD:
-                        best_track.add_point_3d(*pt3d, ts=frame_ts)
-                        session.points_3d += 1
-
-            session.track_count = len(tracker.get_active_tracks())
-            # 进度以帧数较少的一方为准
-            session.progress = min(
-                session.current_frame_a / max(session.total_frames, 1),
-                session.current_frame_b / max(session.total_frames, 1),
-            )
-
-        session.status = SessionStatus.COMPLETED
-
-    except Exception as e:
-        session.status = SessionStatus.ERROR
-        session.error_message = str(e)
-        print(f"[ERR] 检测流水线异常: {e}")
+        stereo = None
+        next_sync = 0
+        with closing(stereo_pairs(session)) as pairs:
+            for a, b in pairs:
+                if stereo is None:
+                    shape = a.image.shape
+                    stereo = _triangulator(platform, shape[1], shape[0])
+                    session.stereo_params = vars(stereo.params)
+                elif a.image.shape != shape:
+                    raise VideoError("视频分辨率变化，请检查标定后重新启动")
+                left, right = detector.detect(a.image), detector.detect(b.image)
+                with session.lock:
+                    rows = _update_tracks(session, a, left, right, stereo, platform)
+                append_points(db, rows)
+                for sample, detections, attr in ((a, left, "_frame_a"), (b, right, "_frame_b")):
+                    _draw_bboxes(sample.image, detections)
+                    ok, jpg = cv2.imencode(".jpg", sample.image, [cv2.IMWRITE_JPEG_QUALITY, 72])
+                    if ok:
+                        setattr(session, attr, jpg.tobytes())
+                session.paired += 1
+                session.current_frame_a, session.current_frame_b = a.index, b.index
+                if session.total_frames:
+                    session.progress = min(a.index / session.total_frames, 1)
+                if time.monotonic() >= next_sync:
+                    _sync(session)
+                    next_sync = time.monotonic() + 0.75
+        if session.total_frames and not session._stop_event.is_set():
+            session.progress = 1
+    except VideoError as exc:
+        if not session._stop_event.is_set():
+            session.error_message = str(exc)
+    except Exception as exc:
+        session.error_message = f"检测失败（{type(exc).__name__}），请检查模型、设备和输入参数"
+        print("[检测]", session.error_message)
     finally:
-        # 确保视频资源释放
-        for gen in (gen_a, gen_b):
-            try:
-                gen.close()
-            except Exception:
-                pass
-        session.finished_at = time.time()
-        session._thread = None
+        if db is not None:
+            db.close()
+        if session.uploads:
+            session.uploads.cleanup()
+        session.source_a = session.source_b = ""
+        with session.lock:
+            session.finished_at = time.time()
+            session.status = SessionStatus.ERROR if session.error_message else SessionStatus.COMPLETED
+            _sync(session)
+        if session.router:
+            session._stop_event.set()
+            with _sessions_lock:
+                if all(s.finished_at for s in session.router.sessions.values()):
+                    session.router.close()
 
 
-def pause_detection(session_id: str):
-    session = _sessions.get(session_id)
-    if session and session._pause_event:
-        session._pause_event.clear()
-        session.status = SessionStatus.PAUSED
-
-
-def resume_detection(session_id: str):
-    session = _sessions.get(session_id)
-    if session and session._pause_event:
-        session._pause_event.set()
-        session.status = SessionStatus.RUNNING
-
-
-def stop_detection(session_id: str):
-    session = _sessions.get(session_id)
-    if session and session._stop_event:
-        session._stop_event.set()
-        session.status = SessionStatus.COMPLETED
+def control_detection(session, action):
+    with session.lock:
+        if action == "stop" and session.status in (SessionStatus.RUNNING, SessionStatus.PAUSED):
+            session.status = SessionStatus.STOPPING
+            session._stop_event.set()
+            session._pause_event.set()
+        elif action == "pause" and session.status == SessionStatus.RUNNING:
+            session.status = SessionStatus.PAUSED
+            session._pause_event.clear()
+            _sync(session)
+        elif action == "resume" and session.status == SessionStatus.PAUSED:
+            session.status = SessionStatus.RUNNING
+            session._pause_event.set()
+        else:
+            raise ValueError("当前会话状态不支持此操作")
 
 
 def get_session(session_id: str) -> Optional[DetectionSession]:
@@ -429,27 +435,5 @@ def get_session(session_id: str) -> Optional[DetectionSession]:
 
 
 def get_active_session() -> Optional[DetectionSession]:
-    global _active_session_id
-    if _active_session_id:
+    with _sessions_lock:
         return _sessions.get(_active_session_id)
-    return None
-
-
-def list_sessions(status: Optional[SessionStatus] = None) -> list[DetectionSession]:
-    sessions = list(_sessions.values())
-    if status:
-        sessions = [s for s in sessions if s.status == status]
-    return sessions
-
-
-def delete_session(session_id: str) -> bool:
-    if session_id in _sessions:
-        session = _sessions[session_id]
-        if session.status == SessionStatus.RUNNING:
-            stop_detection(session_id)
-        del _sessions[session_id]
-        global _active_session_id
-        if _active_session_id == session_id:
-            _active_session_id = None
-        return True
-    return False

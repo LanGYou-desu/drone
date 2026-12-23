@@ -387,19 +387,22 @@ class KinFlow(nn.Module):
         heading = state['heading']
         t = 0.0
         out = np.empty((len(offsets), 3), dtype=np.float64)
+        vh = float(np.clip(state['vh'], 0.2, self.bounds.v_h_max))
+        # 转率衰减到可忽略后按直线计算，避免异步平台时间差过大导致无界循环。
         for i, target in enumerate(offsets):
-            span = max(float(target) - t, 1e-6)
+            span = max(min(float(target), 24 * turn_decay_s) - t, 0.0)
             steps = max(int(np.ceil(span / sub_dt)), 1)
             h = span / steps
             for _ in range(steps):
                 omega = state['omega'] * np.exp(-t / turn_decay_s)
                 heading += omega * h
-                vh = float(np.clip(state['vh'], 0.2, self.bounds.v_h_max))
                 pos[0] += vh * np.cos(heading) * h
                 pos[2] += vh * np.sin(heading) * h
                 pos[1] += state['vy'] * h
                 t += h
-            out[i] = pos
+            out[i] = pos + (target - t) * np.array([
+                vh * np.cos(heading), state['vy'], vh * np.sin(heading)
+            ])
         return out
 
     @torch.no_grad()
@@ -413,16 +416,15 @@ class KinFlow(nn.Module):
         sigma: float = None,
         n_samples: int = 1,
         n_euler_steps: int = None,
+        start_offset: float = 0.0,
     ) -> tuple[list[list[float]], list[float], list[float]]:
         """
-        单条轨迹的预测（含长视界分段策略），返回坐标、时间戳与逐点置信度。
+        单条轨迹预测。start_offset > 0 时，首点也需从历史末点外推到公共起点。
 
         内部流程:
           1. 把输入历史末尾重采样到训练栅格（C 点 / (C-1)·sample_dt）；
-          2. 视界 ≤ 模型可靠视界（k_max × sample_dt，默认 2 s）时，直接在请求的
-             时间戳上并行生成（流匹配以 τ 为条件，走廊先验闭式求值）；
-          3. 视界更长时：模型段预测 2 s，其后用"常转率 + 加速度"运动模型外推
-             （转率指数衰减，保留初始曲率而非退化成直线），逐点置信度随时间衰减；
+          2. 在原生时间栅格并行预测，并插值到请求时刻；
+          3. 超出原生视界时，根据末端运动状态外推并衰减置信度；
           4. 全段统一经物理投影器约束速度/垂直速率/高度。
 
         Args:
@@ -433,22 +435,28 @@ class KinFlow(nn.Module):
             device:     推理设备
             sigma:      起点噪声（0=确定性均值预测；>0 给出单峰概率样本）
             n_samples:  概率样本条数（sigma>0 时有效，返回第一条）
+            start_offset: 公共起点与最后一次观测的时间差（秒）
 
         Returns:
-            pred_positions: 共 num_points+1 个点（首个为最后观测点锚点）
+            pred_positions: 共 num_points+1 个点，首个对应公共起点
             pred_times:     对应时间戳
         """
         self.eval()
         device_obj = torch.device(device)
 
-        t_raw = np.asarray(timestamps, dtype=np.float32)
-        p_raw = np.asarray(positions, dtype=np.float32)
-        if len(t_raw) != len(p_raw):
-            n = min(len(t_raw), len(p_raw))
-            t_raw, p_raw = t_raw[:n], p_raw[:n]
+        t_raw = np.asarray(timestamps, dtype=np.float64)
+        p_raw = np.asarray(positions, dtype=np.float64)
+        if len(t_raw) != len(p_raw) or len(t_raw) < 2:
+            raise ValueError("轨迹点和时间戳必须一一对应且至少有两个点")
+        if start_offset < 0 or time_step <= 0 or num_points < 1:
+            raise ValueError("无效的预测时间范围")
+        # 先用双精度消去绝对时间，避免 Unix 秒转 float32 后丢失采样间隔。
+        last_idx = len(t_raw) - 1 - int(np.argmax(t_raw[::-1]))
+        t_last = float(t_raw[last_idx])
+        t_raw = t_raw - t_last
 
         # 统一到训练时的时间栅格: 末尾对齐、跨度 (C-1)·dt、C 点等间隔。
-        # 训练窗口是 20 点 @ 0.1 s（1.9 s），而运行时轨迹可能是 0.1/0.2 s 采样、
+        # 历史窗口由检查点决定，而运行时轨迹可能是 0.1/0.2 s 采样、
         # 长度 10~50 点。若不统一，逐轴 Z-score 的标准差会随窗口跨度变化，
         # 归一化后的速度尺度随之漂移（实测可达 5~10 倍），预测会被放大。
         t_arr, p_arr = self._canonical_history(t_raw, p_raw)
@@ -473,94 +481,64 @@ class KinFlow(nn.Module):
         mean_t = torch.from_numpy(p_mean).unsqueeze(0).to(device_obj)
         std_t = torch.from_numpy(p_std).unsqueeze(0).to(device_obj)
 
-        req_offset = np.arange(1, num_points + 1, dtype=np.float64) * float(time_step)
+        first = 0 if start_offset > 0 else 1
+        req_offset = start_offset + np.arange(first, num_points + 1, dtype=np.float64) * time_step
         model_horizon = self.k_max * self.sample_dt          # 模型可靠视界（默认 2 s）
-        anchor_phys = p_raw[-1].astype(np.float64)
+        anchor_phys = p_raw[last_idx]
 
-        if req_offset[-1] <= model_horizon + 1e-9:
-            # ── 短/中视界：直接在全请求时间戳上并行生成 ──
-            internal = req_offset
-            if len(internal) > self.max_native_steps:
-                internal = np.linspace(internal[0], internal[-1], self.max_native_steps)
-            tau_req = torch.from_numpy(internal.astype(np.float32)).unsqueeze(0).to(device_obj)
-            out = self.forecast(t_t, dt_t, p_t, v_t, tau_req, mean_t, std_t,
-                                n_steps=n_euler_steps, sigma=sigma, n_samples=n_samples,
-                                project=False)
-            x_norm_req = out["x_norm"]
-            if x_norm_req.dim() == 4:
-                x_norm_req = x_norm_req[0]
-            x_norm_req = x_norm_req[0].cpu().numpy()
-            if len(internal) != len(req_offset):
-                grid_t = np.concatenate([[0.0], internal])
-                traj = np.concatenate([p_norm[-1:], x_norm_req], axis=0)
-                x_norm_req = np.stack(
-                    [np.interp(req_offset, grid_t, traj[:, axis]) for axis in range(3)], axis=1)
-            pos_req = x_norm_req * p_std + p_mean
-            conf = np.ones(len(req_offset), dtype=np.float64)
+        # 始终在模型原生时间栅格推理。改变输出点数或跨过模型视界
+        # 不应改变同一时刻的模型输入及全局上下文。
+        k_model = self.k_max
+        model_offsets = np.arange(1, k_model + 1, dtype=np.float64) * self.sample_dt
+        tau_model = torch.from_numpy(model_offsets.astype(np.float32)).unsqueeze(0).to(device_obj)
+        out = self.forecast(t_t, dt_t, p_t, v_t, tau_model, mean_t, std_t,
+                            n_steps=n_euler_steps, sigma=sigma, n_samples=n_samples,
+                            project=False)
+        x_norm_model = out["x_norm"]
+        if x_norm_model.dim() == 4:
+            x_norm_model = x_norm_model[0]
+        x_norm_model = x_norm_model[0].cpu().numpy()
+        model_phys = x_norm_model * p_std + p_mean
 
-        else:
-            # ── 长视界：模型段（≤2 s）+ 运动模型外推段 ──
-            # 模型段在原生栅格上生成，保证与训练分布一致；
-            # 超出部分用模型段末端的航向/转率/速度/垂直加速度做常转率积分，
-            # 既不会退化成直线，也不会像纯回归那样越推越平。
-            k_model = self.k_max
-            model_offsets = np.arange(1, k_model + 1, dtype=np.float64) * self.sample_dt
-            tau_model = torch.from_numpy(model_offsets.astype(np.float32)).unsqueeze(0).to(device_obj)
-            out = self.forecast(t_t, dt_t, p_t, v_t, tau_model, mean_t, std_t,
-                                n_steps=n_euler_steps, sigma=sigma, n_samples=n_samples,
-                                project=False)
-            x_norm_model = out["x_norm"]
-            if x_norm_model.dim() == 4:
-                x_norm_model = x_norm_model[0]
-            x_norm_model = x_norm_model[0].cpu().numpy()
-            model_phys = x_norm_model * p_std + p_mean
+        pos_req = np.empty((len(req_offset), 3), dtype=np.float64)
+        in_model = req_offset <= model_horizon + 1e-9
+        if in_model.any():
+            grid_t = np.concatenate([[0.0], model_offsets])
+            traj = np.concatenate([anchor_phys[None, :], model_phys], axis=0)
+            for axis in range(3):
+                pos_req[in_model, axis] = np.interp(req_offset[in_model], grid_t, traj[:, axis])
 
-            pos_req = np.empty((len(req_offset), 3), dtype=np.float64)
-            in_model = req_offset <= model_horizon + 1e-9
-            if in_model.any():
-                grid_t = np.concatenate([[0.0], model_offsets])
-                traj = np.concatenate([anchor_phys[None, :], model_phys], axis=0)
-                for axis in range(3):
-                    pos_req[in_model, axis] = np.interp(req_offset[in_model], grid_t, traj[:, axis])
+        beyond = ~in_model
+        if beyond.any():
+            state = self._estimate_motion_state(anchor_phys, model_phys, self.sample_dt)
+            ext = self._integrate_motion(state, req_offset[beyond] - model_horizon)
+            pos_req[beyond] = ext
 
-            beyond = ~in_model
-            if beyond.any():
-                state = self._estimate_motion_state(anchor_phys, model_phys, self.sample_dt)
-                ext = self._integrate_motion(state, req_offset[beyond] - model_horizon)
-                pos_req[beyond] = ext
-
-            conf = np.where(
-                req_offset <= model_horizon + 1e-9, 1.0,
-                np.clip(np.exp(-(req_offset - model_horizon) / 8.0), 0.15, 1.0))
+        conf = np.where(
+            req_offset <= model_horizon + 1e-9, 1.0,
+            np.clip(np.exp(-(req_offset - model_horizon) / 8.0), 0.15, 1.0))
 
         # 统一投影到请求时间栅格，保证速度/垂直速率/高度的硬约束
         pos_norm_req = (pos_req - p_mean) / p_std
         req_norm_t = torch.from_numpy(pos_norm_req.astype(np.float32)).unsqueeze(0).to(device_obj)
-        dtau_req = torch.from_numpy(req_offset.astype(np.float32)).unsqueeze(0).to(device_obj)
+        # 投影器接收相邻两点的间隔，而模型接收相对历史末点的累计时间。
+        intervals = np.diff(req_offset, prepend=0.0)
+        dtau_req = torch.from_numpy(intervals.astype(np.float32)).unsqueeze(0).to(device_obj)
         if self.project:
             x_phys = self.projector(req_norm_t, p_t[:, -1, :], dtau_req, mean_t, std_t)
         else:
             x_phys = req_norm_t * std_t.unsqueeze(1) + mean_t.unsqueeze(1)
         preds = x_phys[0].cpu().numpy()
-        self._last_confidence = conf
-
-        t_last = float(t_arr[-1])
-        pred_times = [round(t_last + o, 6) for o in req_offset.tolist()]
-        pred_times = [round(t_last, 6)] + pred_times
-        pred_positions = [list(map(float, p_raw[-1]))] + preds.tolist()
-
-        # NaN 保护: 用最近一个有效点填充
-        pred_positions = np.asarray(pred_positions, dtype=np.float64)
-        valid = ~np.isnan(pred_positions).any(axis=1)
-        if not valid.all():
-            if valid.any():
-                last_valid = pred_positions[valid][-1]
-                pred_positions[~valid] = last_valid
-            else:
-                pred_positions = np.tile(p_arr[-1:].astype(np.float64), (num_points + 1, 1))
-
-        conf_list = [1.0] + [float(c) for c in np.asarray(conf, dtype=float).tolist()]
-        return [list(map(float, row)) for row in pred_positions], pred_times, conf_list
+        if not np.isfinite(preds).all():
+            raise ValueError("KinFlow 输出包含无效坐标")
+        pred_times = [t_last + offset for offset in req_offset.tolist()]
+        pred_positions = preds.tolist()
+        conf_list = conf.tolist()
+        if first == 1:
+            pred_times.insert(0, t_last)
+            pred_positions.insert(0, anchor_phys.tolist())
+            conf_list.insert(0, 1.0)
+        return pred_positions, pred_times, conf_list
 
     @torch.no_grad()
     def predict(
@@ -591,17 +569,17 @@ class KinFlow(nn.Module):
         """把任意采样历史的末尾片段重采样到训练窗口规格（C 点 / 跨度 (C-1)·dt）。"""
         n = len(t_raw)
         if n < 2:
-            return t_raw, p_raw
+            raise ValueError("至少需要两个不同的观测时刻")
 
         order = np.argsort(t_raw, kind='stable')
         t_sorted = t_raw[order].astype(np.float64)
         p_sorted = p_raw[order].astype(np.float64)
 
         # 去掉重复时间戳（保留最后一个）
-        keep = np.concatenate([[True], np.diff(t_sorted) > 0])
+        keep = np.concatenate([np.diff(t_sorted) > 0, [True]])
         t_sorted, p_sorted = t_sorted[keep], p_sorted[keep]
         if len(t_sorted) < 2:
-            return t_raw, p_raw
+            raise ValueError("至少需要两个不同的观测时刻")
 
         c = max(self.ctx_len, 2)
         span = (c - 1) * self.sample_dt

@@ -19,7 +19,7 @@ from trajectory_reconstruction.core.config.config_manager import ensure_config, 
 from trajectory_reconstruction.core.fusion import FusionConfig, fuse
 from trajectory_reconstruction.core.reconstruction import ReconstructionConfig, reconstruct
 from trajectory_reconstruction.core.risk import ProtectedZone, RiskWeights, assess
-from trajectory_reconstruction.core.state import METHOD_ORDER, detection_methods
+from trajectory_reconstruction.core.state import METHOD_ORDER, current_methods
 from trajectory_reconstruction.core.timesync import SensorSeries, synchronize
 
 # 处理链路结果缓存：页面切换/参数不变时避免重复计算（同步→融合→重建约 60~130 ms）
@@ -29,9 +29,9 @@ _CACHE_MAX = 8
 
 
 def _data_signature(series) -> tuple:
-    """用各传感器的点数与时间范围作为数据版本指纹。"""
+    """区分时间范围相同、位置不同的采集会话。"""
     return tuple(
-        (s.sensor_id, len(s.times), round(float(s.times[0]), 3), round(float(s.times[-1]), 3))
+        (s.sensor_id, hash(s.times.tobytes()), hash(s.positions.tobytes()))
         for s in series
     )
 
@@ -163,7 +163,7 @@ def collect_live_series(config: dict) -> list[SensorSeries]:
     for mid in METHOD_ORDER:
         if mid == 'synthetic':
             continue
-        data = detection_methods.get(mid)
+        data = current_methods().get(mid)
         if not data:
             continue
         points = data.get('points') or []
@@ -189,7 +189,7 @@ def _base_track() -> tuple[np.ndarray, np.ndarray]:
     for mid in METHOD_ORDER:
         if mid == 'synthetic':
             continue
-        data = detection_methods.get(mid)
+        data = current_methods().get(mid)
         if not data:
             continue
         pts = data.get('points') or []
@@ -205,7 +205,7 @@ def _base_track() -> tuple[np.ndarray, np.ndarray]:
         return ts, pts
 
     # 次选: 综合轨迹
-    data = detection_methods.get('synthetic')
+    data = current_methods().get('synthetic')
     if data and len(data.get('points') or []) >= 5:
         return (np.asarray(data['timestamps'], dtype=float),
                 np.asarray(data['points'], dtype=float))
@@ -378,38 +378,17 @@ def run_pipeline(payload: dict = None) -> dict:
 def _predict_future(times: np.ndarray, points: np.ndarray,
                     num_points: int, time_step: float) -> dict:
     """用 KinFlow 对重建轨迹做未来预测；模型不可用时退化为匀速外推。"""
-    valid = np.isfinite(points).all(axis=1) & np.isfinite(times)
-    t = times[valid]
-    p = points[valid]
-    if len(p) < 5:
+    from trajectory_reconstruction.core.prediction.prediction import forecast, normalize_history
+
+    p, t = normalize_history(points, times)
+    if not p:
         return {'times': [], 'positions': [], 'source': 'none'}
-
-    try:
-        from trajectory_reconstruction.core.prediction.prediction import (
-            generate_kinflow_prediction, is_kinflow_model_available,
-        )
-        if is_kinflow_model_available():
-            pred, pred_t = generate_kinflow_prediction(
-                p.tolist(), t.tolist(), num_points=num_points, time_step=time_step,
-                device=ensure_config().get('kinflow_model', {}).get('device', 'cpu'),
-            )
-            # 去掉锚点（第一个点即历史末点）
-            return {
-                'times': [round(float(x), 4) for x in pred_t[1:]],
-                'positions': [[float(v) for v in q] for q in pred[1:]],
-                'source': 'kinflow',
-            }
-    except Exception as exc:      # noqa: BLE001 - 预测失败不应阻断评估
-        print(f'[评估] KinFlow 预测不可用: {exc}', flush=True)
-
-    # 匀速外推兜底
-    k = min(5, len(p))
-    v = (p[-1] - p[-k]) / max(t[-1] - t[-k], 1e-6)
-    out_t, out_p = [], []
-    for i in range(1, num_points + 1):
-        out_t.append(round(float(t[-1] + i * time_step), 4))
-        out_p.append([float(x) for x in p[-1] + v * (i * time_step)])
-    return {'times': out_t, 'positions': out_p, 'source': 'linear'}
+    result = forecast(p, t, num_points, time_step)
+    return {
+        'times': result['pred_times'][1:],
+        'positions': result['prediction'][1:],
+        'source': result['source'],
+    }
 
 
 def _zone_from(payload_zone: dict, config: dict) -> ProtectedZone:

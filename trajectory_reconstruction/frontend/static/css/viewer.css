@@ -1,0 +1,205 @@
+/* 三维视图的工具面板始终给底部回放条留出空间。 */
+.trajectory-view {
+    --accent: #74daff;
+    --panel: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
+    --edge: 20px;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+[data-theme="light"] .trajectory-view { --accent: #006e98; }
+.trajectory-view .overlay-panel {
+    position: fixed;
+    border-radius: 14px;
+    padding: 0 18px;
+    background: var(--panel);
+    box-shadow: 0 8px 30px #0002;
+    transition: none;
+}
+.trajectory-view details {
+    top: calc(48px + var(--edge));
+    width: 264px;
+    max-height: calc(100dvh - 200px);
+    overflow: auto;
+}
+.trajectory-view .options { left: var(--edge); }
+.trajectory-view .stats { right: var(--edge); }
+.trajectory-view summary, .trajectory-view header, .trajectory-view label, .trajectory-view .horizon,
+.trajectory-view .step-row, .trajectory-view .play-row, .trajectory-view .play-tools {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.trajectory-view summary {
+    cursor: pointer;
+    font-size: 15px;
+    font-weight: 600;
+    padding: 15px 0;
+    list-style: none;
+}
+.trajectory-view summary svg { color: var(--accent); }
+.trajectory-view summary::after {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border-right: 1.5px solid var(--text-secondary);
+    border-bottom: 1.5px solid var(--text-secondary);
+    margin-left: auto;
+    transform: rotate(45deg);
+}
+.trajectory-view details[open] summary::after { transform: rotate(225deg); }
+.trajectory-view details[open] summary, .trajectory-view section[id^="stat-"]:not(:last-child) {
+    border-bottom: 1px solid var(--border-default);
+}
+#forecastForm { padding: 15px 0 18px; }
+.trajectory-view label { font-size: 13px; color: var(--text-primary); margin: 0; }
+.trajectory-view select, .trajectory-view input { margin: 0; font-size: 13px; }
+.trajectory-view #predictPlatform { margin-top: 7px; width: 100%; }
+.trajectory-view input[type="range"] { accent-color: var(--accent); min-width: 0; cursor: pointer; }
+.trajectory-view #numPointsSlider { margin: 12px 0 20px; width: 100%; }
+.trajectory-view #timeStep { width: 84px; margin-left: auto; text-align: center; }
+#reconStatus, #confidenceHint, .trajectory-view .result {
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.6;
+}
+#reconStatus { margin: 7px 0 18px; }
+.trajectory-view output { margin-left: auto; color: var(--accent); font: 600 15px var(--mono); }
+.trajectory-view .horizon {
+    margin: 16px 0 12px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+.trajectory-view #horizonHint { font-size: 19px; }
+.trajectory-view .btn-primary { background: #1267cf; border-color: #2574d2; color: white; }
+.trajectory-view .btn-primary:hover { background: #1056ac; }
+#predictBtn { width: 100%; padding: 8px; }
+#confidenceHint:not(:empty) { margin-top: 10px; }
+.trajectory-view section[id^="stat-"] { padding: 12px 0; }
+.trajectory-view header span:last-child { color: var(--text-secondary); margin-left: auto; font-size: 12px; }
+.trajectory-view .metrics { margin-top: 8px; display: grid; grid-template-columns: 1.24fr 1fr .75fr; }
+.trajectory-view .metrics span { font-size: 11px; color: var(--text-secondary); }
+.trajectory-view .metrics b { display: block; color: var(--text-primary); font: 500 13px/1.6 var(--mono); }
+.trajectory-view .result:not(:empty) { margin-top: 7px; color: var(--accent); }
+.trajectory-view .playback {
+    bottom: var(--edge);
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(660px, calc(100% - 2 * var(--edge)));
+    padding: 10px 16px 14px;
+}
+.trajectory-view .play-tools { margin-bottom: 9px; gap: 14px; }
+.trajectory-view .legend { color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
+.trajectory-view .legend::before {
+    content: '';
+    display: inline-block;
+    width: 22px;
+    margin-right: 6px;
+    vertical-align: middle;
+    border-top: 2px solid var(--accent);
+}
+.trajectory-view .future::before { border-top: 2px dashed #ffaf48; }
+.trajectory-view .play-tools button { padding: 3px; color: var(--accent); }
+#jumpBtn { margin-left: auto; }
+.trajectory-view .play-row { gap: 12px; font: 12px var(--mono); }
+.trajectory-view #speedSelect { width: 66px; padding: 5px; }
+.trajectory-view .time-slider { flex: 1; width: 0; }
+.trajectory-view .play-row span { white-space: nowrap; }
+@media (max-width: 940px) {
+    .trajectory-view { --edge: 10px; }
+    .trajectory-view details:not([open]) { width: 145px; min-width: 0; padding: 0 12px; }
+    .trajectory-view details[open] { z-index: 11; }
+    .trajectory-view summary { font-size: 13px; padding: 12px 0; }
+    .trajectory-view .playback { padding: 9px; }
+    .trajectory-view .play-row, .trajectory-view .play-tools { gap: 6px; }
+    .trajectory-view .play-tools button, .trajectory-view .legend { font-size: 11px; }
+    .trajectory-view .legend::before { width: 12px; margin-right: 4px; }
+    .trajectory-view #speedSelect { width: 53px; }
+    .trajectory-view #playBtn { padding: 4px 7px; }
+}
+@media (max-width: 520px) {
+    .trajectory-view .play-row { flex-wrap: wrap; }
+    .trajectory-view .time-slider { flex-basis: 100%; order: -1; margin: 6px 0; }
+    #animTimeLabel, #timeCurrent { margin-left: auto; }
+    .play-row > span:last-child::before { content: '/ '; }
+    .trajectory-view .play-tools svg { display: none; }
+}
+@media (max-height: 480px) {
+    .trajectory-view details { max-height: calc(100dvh - 168px); }
+    .trajectory-view .play-tools { margin-bottom: 0; }
+}
+
+.trajectory-view .mode-row { margin-bottom: 14px; }
+.trajectory-view #forecastMode { margin-left: auto; width: 156px; font-size: 12px; }
+@media (max-width: 460px) {
+    .trajectory-view details[open] { width: calc(100% - 2 * var(--edge)); }
+    .trajectory-view:has(details[open]) details:not([open]) { visibility: hidden; }
+}
+
+.trajectory-view input[type="range"] {
+    background: linear-gradient(to right, var(--blue) var(--progress, 0%), var(--border-default) var(--progress, 0%));
+}
+.trajectory-view input[type="range"]:focus-visible { outline: 2px solid var(--blue); outline-offset: 6px; }
+
+#overview details { max-height: calc(100dvh - 192px); }
+#overview .options { width: 280px; }
+#overview .list-item {
+    background: transparent;
+    width: 100%;
+    margin: 0;
+    border: 0;
+    padding: 7px 0;
+    color: var(--text-primary);
+    font: inherit;
+    cursor: pointer;
+}
+#overview .list-item-title { overflow-wrap: anywhere; text-align: left; }
+#overview .list-item[aria-pressed="false"] { opacity: .65; }
+#overview .list-item:hover .list-item-title { color: var(--accent); }
+#overview .list-item .badge { margin-left: auto; }
+#overview h3 { margin: 0 0 8px; font-size: 14px; color: var(--text-primary); }
+#overview h3 svg { color: var(--accent); }
+#legendList { margin: 6px 0 13px; padding-bottom: 6px; border-bottom: 1px solid var(--border-default); }
+#reconSummary, .zone-note { font-size: 12px; color: var(--text-secondary); line-height: 1.75; }
+#overview .recon-params { gap: 9px; margin: 11px 0 14px; }
+#overview .recon-params label { display: grid; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+#overview .recon-params input { padding: 6px 8px; width: 100%; }
+#rebuildBtn { width: 100%; }
+.zone-note { padding: 8px 0 14px; }
+#overview .play-tools { color: var(--text-secondary); font-size: 12px; }
+#overview .play-tools button { margin-left: auto; }
+#overview .play-tools a { color: var(--accent); }
+@media (max-width: 940px), (max-height: 560px) {
+    .trajectory-view details:not([open]), #overview details:not([open]) { width: 145px; min-width: 0; padding: 0 12px; }
+    #overview .play-tools > span { display: none; }
+    #overview .play-tools button { margin-left: 0; }
+    #overview .play-tools a { margin-left: auto; }
+}
+@media (max-width: 460px) {
+    #overview details[open] { width: calc(100% - 2 * var(--edge)); }
+}
+
+.trajectory-view .stats small { color: var(--text-secondary); font-weight: 400; font-size: 11px; }
+.trajectory-view .stats:not([open]) small { display: none; }
+.trajectory-view header strong { min-width: 0; overflow-wrap: anywhere; }
+.trajectory-view header span:last-child { white-space: nowrap; }
+.trajectory-view #platformStats:not(:has(section:not([hidden])))::after {
+    content: '暂无显示中的平台';
+    display: block;
+    padding-block: 16px;
+    color: var(--text-secondary);
+}
+
+.source-tabs { display:flex; gap:4px; margin:12px 0; padding:4px; background: var(--bg-input); border-radius:9px; }
+.source-tabs a { flex:1; text-align:center; font-size:12px; padding:5px; color:var(--text-secondary); border-radius:6px; }
+.source-tabs [aria-current] { background:rgb(88 166 255 / 16%); color:var(--accent); }
+#sessionSave { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+#videoStatus { font-size:12px; color:var(--text-secondary); }
+#liveFollowBtn { flex-shrink:0; white-space:nowrap; }
+#liveFollowBtn:disabled { opacity:1; border:none; background:transparent; }
+#liveFollowBtn[data-live="true"] { color:var(--green); }
+#liveFollowBtn[data-live="true"]::before { content:''; background:currentColor; border-radius:50%; width:7px; height:7px; }
+@media(max-width:520px) {
+    #overview .play-row:has(#liveFollowBtn) #timeEnd { display:none; }
+    #overview .play-row:has(#liveFollowBtn) #speedSelect { max-width:50px; }
+}

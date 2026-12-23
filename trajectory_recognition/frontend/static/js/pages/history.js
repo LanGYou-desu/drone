@@ -1,3 +1,4 @@
+import { toast } from '../common/toast.js';
 /**
  * 检测历史 — 页面逻辑
  *
@@ -5,7 +6,13 @@
  * 数据存储即文件系统，无需额外的 session 记录。
  */
 
-const RECON_BASE = 'http://127.0.0.1:5000';  // 仅用于"在 3D 视图中查看"跳转
+const RECON_BASE = location.protocol + '//' + location.hostname + ':5000/api/video/select?source=platform';  // 仅用于"在 3D 视图中查看"跳转
+
+function fileText(value) {
+    const span = document.createElement('span');
+    span.textContent = value;
+    return span.innerHTML;
+}
 
 const HistoryPage = {
     async refresh() {
@@ -31,11 +38,11 @@ const HistoryPage = {
             const files = data.files;
             const totalPoints = files.reduce((s, f) => s + (f.point_count || 0), 0);
 
-            el.innerHTML = files.map(f => `
+            el.innerHTML = files.map((f, index) => `
                 <div class="list-item" style="padding:12px;">
-                    <span class="list-item-dot" style="background:var(--green);"></span>
+                    <span class="list-item-dot" data-platform="${/^(visible|infrared|radar|self)\./.exec(f.name)?.[1] || ''}"></span>
                     <div class="list-item-text" style="flex:1;">
-                        <div class="list-item-title">${f.name}</div>
+                        <div class="list-item-title">${fileText(f.name)}</div>
                         <div class="list-item-sub">
                             ${f.point_count} 轨迹点 · ${f.size_kb} KB
                             ${f.modified ? ' · ' + new Date(f.modified).toLocaleString('zh-CN') : ''}
@@ -43,13 +50,16 @@ const HistoryPage = {
                     </div>
                     <div style="display:flex;gap:4px;">
                         <a class="btn btn-ghost btn-sm" href="${RECON_BASE}" title="在 3D 视图中查看">查看</a>
-                        <button class="btn btn-ghost btn-sm" onclick="HistoryPage._deleteFile('${f.name}')" title="删除">
+                        <button class="btn btn-ghost btn-sm" data-file="${index}" title="删除">
                             <svg width="1em" height="1em" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><line x1="2" y1="3.5" x2="14" y2="3.5"/><rect x="3.5" y="4" width="9" height="10" rx="0.8"/><line x1="6.5" y1="6" x2="6.5" y2="12"/><line x1="9.5" y1="6" x2="9.5" y2="12"/></svg>
                         </button>
                     </div>
                 </div>
             `).join('');
 
+            for (const button of el.querySelectorAll('[data-file]')) {
+                button.addEventListener('click', () => this._deleteFile(files[button.dataset.file].name));
+            }
             this._updateStats(files.length, totalPoints);
         } catch (err) {
             el.innerHTML = '<p style="color:var(--orange);font-size:0.85rem;text-align:center;padding:24px;">无法读取 data/fact/，请检查服务状态</p>';
@@ -62,13 +72,13 @@ const HistoryPage = {
             const r = await fetch(`/api/detection/files/${encodeURIComponent(name)}`, { method: 'DELETE' });
             const data = await r.json();
             if (data.success) {
-                window.toast?.success(`已删除 ${name}`);
+                toast.success(`已删除 ${name}`);
                 this.refresh();
             } else {
-                window.toast?.error('删除失败: ' + (data.error || ''));
+                toast.error('删除失败: ' + (data.error || ''));
             }
         } catch (err) {
-            window.toast?.error('删除失败: ' + err.message);
+            toast.error('删除失败: ' + err.message);
         }
     },
 
@@ -93,8 +103,8 @@ const HistoryPage = {
                     <span class="list-item-dot" style="background:var(--orange);"></span>
                     <div class="list-item-text" style="flex:1;">
                         <div class="list-item-title">
-                            ${b.name}
-                            <span class="badge badge-blue" style="margin-left:8px;">${b.label || 'auto'}</span>
+                            ${fileText(b.name)}
+                            <span class="badge badge-blue" style="margin-left:8px;">${fileText(b.label || 'auto')}</span>
                         </div>
                         <div class="list-item-sub">
                             ${b.file_count} 个文件 · ${b.total_points} 个轨迹点

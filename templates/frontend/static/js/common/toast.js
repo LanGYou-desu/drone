@@ -9,6 +9,18 @@ function ensure() {
             document.body.appendChild(_container);
         }
     }
+    _container.setAttribute('role', 'status');
+    const dialog = document.querySelector('dialog[open]');
+    if (dialog) {
+        let messages = dialog.querySelector('.toast-container');
+        if (!messages) {
+            messages = document.createElement('div');
+            messages.className = 'toast-container';
+            messages.setAttribute('role', 'status');
+            dialog.append(messages);
+        }
+        return messages;
+    }
     return _container;
 }
 export function show(msg, type = '', dur = 2500) {

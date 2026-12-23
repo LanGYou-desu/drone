@@ -1,0 +1,12 @@
+<script>
+    // 首次绘制使用同一份服务端配置，避免不同端口的本地缓存覆盖配色。
+    function applyAppearance({theme, colors, names}) {
+        window.platformNames = names;
+        const root = document.documentElement;
+        root.dataset.theme = theme;
+        for (const [id, color] of Object.entries(colors)) {
+            root.style.setProperty('--platform-' + id, color);
+        }
+    }
+    applyAppearance({{ appearance | tojson }});
+</script>

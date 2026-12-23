@@ -15,6 +15,8 @@ venv/
 data/backup/
 data/predict/
 data/uploads/
+data/live/
+data/recordings/
 data/fact/*.json
 data/fact/self.*
 

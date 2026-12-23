@@ -13,15 +13,19 @@ KinFlow（学习式运动学先验 + 并行非自回归细化）:
 import os
 from typing import Optional
 
-import torch
+import numpy as np
+
+try:
+    import torch
+except ImportError:
+    torch = None
 
 from trajectory_reconstruction.core.config.config_manager import _PROJECT_ROOT
 
 # ── 模型缓存 ──────────────────────────────────────────
 
 _model_cache: Optional["KinFlow"] = None
-_model_device: str = "cpu"
-_model_path: str = ""
+_model_key = None
 
 # 可由 config.json → kinflow_model 覆盖的构造参数
 _OVERRIDABLE_KEYS = (
@@ -89,7 +93,10 @@ def load_kinflow_model(device: str = None) -> Optional["KinFlow"]:
     Args:
         device: 推理设备，None 则读 config.json
     """
-    global _model_cache, _model_device, _model_path
+    global _model_cache, _model_key
+
+    if torch is None:
+        return None
 
     path = _find_kinflow_weights()
     if not os.path.isfile(path):
@@ -107,7 +114,8 @@ def load_kinflow_model(device: str = None) -> Optional["KinFlow"]:
         print("[预测] CUDA 不可用，KinFlow 回退到 CPU")
         device = "cpu"
 
-    if _model_cache is not None and _model_device == device and _model_path == path:
+    cache_key = (path, os.stat(path).st_mtime_ns, device, *(cfg.get(k) for k in _OVERRIDABLE_KEYS))
+    if _model_cache is not None and _model_key == cache_key:
         return _model_cache
 
     try:
@@ -142,8 +150,7 @@ def load_kinflow_model(device: str = None) -> Optional["KinFlow"]:
         model.eval()
 
         _model_cache = model
-        _model_device = device
-        _model_path = path
+        _model_key = cache_key
         n_params = sum(p.numel() for p in model.parameters())
         print(f"[预测] 已加载 KinFlow: {path} ({n_params:,} 参数, device={device}, "
               f"euler={model.n_euler_steps}, v_h_max={model.bounds.v_h_max})", flush=True)
@@ -159,57 +166,84 @@ def load_kinflow_model(device: str = None) -> Optional["KinFlow"]:
 
 # ── 线性外推（兜底）──────────────────────────────────
 
-def generate_linear_prediction(
-    points: list[list[float]],
-    timestamps: list[float],
-    num_points: int = 5,
-    time_step: float = 0.5,
-) -> tuple[list[list[float]], list[float]]:
-    """
-    基于最后两点的匀速外推（兜底方案）。
-
-    Args:
-        points:     历史轨迹点 [[x, y, z], ...]，至少 2 个点
-        timestamps: 各点时间戳 [t, ...]，长度与 points 一致
-        num_points: 预测点数
-        time_step:  预测点之间的时间间隔（秒）
-
-    Returns:
-        pred_points: 预测坐标 [[x, y, z], ...]（含锚点，共 num_points+1 个）
-        pred_times:  对应时间戳
-    """
-    if len(points) < 2:
+def normalize_history(points, timestamps):
+    """按时间排序，剔除非有限观测，同一时刻保留最后一次有效观测。"""
+    try:
+        p = np.asarray(points, dtype=np.float64)
+        t = np.asarray(timestamps, dtype=np.float64)
+    except (ValueError, TypeError, OverflowError):
         return [], []
-
-    last = points[-1]
-    second_last = points[-2]
-    last_t = timestamps[-1] if timestamps else 0.0
-    second_last_t = timestamps[-2] if len(timestamps) >= 2 else last_t - 1.0
-
-    dt = last_t - second_last_t
-    if dt <= 0:
-        dt = 1.0
-
-    vx = (last[0] - second_last[0]) / dt
-    vy = (last[1] - second_last[1]) / dt
-    vz = (last[2] - second_last[2]) / dt
-
-    pred_points: list[list[float]] = [list(last)]
-    pred_times: list[float] = [last_t]
-
-    for i in range(1, num_points + 1):
-        t = last_t + i * time_step
-        pred_points.append([
-            last[0] + vx * (t - last_t),
-            last[1] + vy * (t - last_t),
-            last[2] + vz * (t - last_t),
-        ])
-        pred_times.append(t)
-
-    return pred_points, pred_times
+    if t.ndim != 1 or p.shape != (len(t), 3):
+        return [], []
+    valid = np.isfinite(t) & np.isfinite(p).all(axis=1)
+    p, t = p[valid], t[valid]
+    if len(t) < 2:
+        return [], []
+    order = np.argsort(t, kind='stable')
+    idx = order[np.r_[np.diff(t[order]) > 0, True]]
+    if len(idx) < 2:
+        return [], []
+    return p[idx].tolist(), t[idx].tolist()
 
 
-# ── KinFlow 预测 ─────────────────────────────────────
+def generate_linear_prediction(points, timestamps, num_points=5, time_step=0.5,
+                               start_offset=0.0):
+    """用最近最多 5 个观测估计匀速趋势，仍从最后实测坐标出发。"""
+    if timestamps is None or len(timestamps) == 0:
+        timestamps = list(range(len(points)))
+    points, timestamps = normalize_history(points, timestamps)
+    if not points:
+        return [], []
+    history = np.asarray(points[-5:])
+    t = np.asarray(timestamps[-5:]) - timestamps[-1]
+    t -= t.mean()
+    velocity = t @ (history - history.mean(axis=0)) / (t @ t)
+    offsets = start_offset + np.arange(num_points + 1) * time_step
+    prediction = history[-1] + offsets[:, None] * velocity
+    return prediction.tolist(), (timestamps[-1] + offsets).tolist()
+
+
+def forecast(points, timestamps, num_points, time_step, *, start_time=None,
+             device=None, sigma=None, n_samples=1, mode="auto"):
+    """对已规范化的历史预测，返回实际来源。线性外推没有模型置信度。"""
+    start = timestamps[-1] if start_time is None else start_time
+    gap = start - timestamps[-1]
+    if gap < 0:
+        raise ValueError("预测起点早于最后一次观测")
+    times = [start + i * time_step for i in range(num_points + 1)]
+    if not np.isfinite(times).all() or not (np.diff(times) > 0).all():
+        raise ValueError("时间戳超出有效范围")
+    result = dict(pred_times=times, start_offset_s=gap, confidence=None,
+                  model_horizon_s=None, source='linear')
+    if mode == 'linear':
+        reason = 'selected'
+    elif len(points) < 5:
+        reason = 'short_history'
+    elif not _get_kinflow_config().get('enabled', True):
+        reason = 'disabled'
+    else:
+        reason = 'unavailable'
+        try:
+            model = load_kinflow_model(device)
+            if model is not None:
+                reason = 'inference_failed'
+                pred, _, confidence = model.predict_with_confidence(
+                    timestamps=timestamps, positions=points, num_points=num_points,
+                    time_step=time_step, device=next(model.parameters()).device,
+                    sigma=sigma, n_samples=n_samples, start_offset=gap,
+                )
+                if (np.shape(pred) != (len(times), 3) or not np.isfinite(pred).all()
+                        or np.shape(confidence) != (len(times),) or not np.isfinite(confidence).all()):
+                    raise ValueError("模型输出格式异常")
+                return dict(result, prediction=pred, confidence=confidence, source='kinflow',
+                            model_horizon_s=model.k_max * model.sample_dt)
+        except Exception as exc:
+            print(f"[预测] KinFlow 不可用，回退到线性外推: {exc}", flush=True)
+    pred, _ = generate_linear_prediction(points, timestamps, num_points, time_step, gap)
+    if not np.isfinite(pred).all():
+        raise ValueError("线性外推超出有效范围")
+    return dict(result, prediction=pred, fallback_reason=reason)
+
 
 def generate_kinflow_prediction_with_confidence(
     points: list[list[float]],
@@ -224,21 +258,16 @@ def generate_kinflow_prediction_with_confidence(
     与 generate_kinflow_prediction 相同，但额外返回逐点置信度。
 
     视界 ≤ 模型可靠视界（k_max × sample_dt，默认 2 s）内为 1.0；
-    更长片段由运动模型外推，置信度随时间衰减（最低 0.15）。
+    更长片段由运动模型外推，置信度随时间衰减（最低 0.15）。线性回退返回空评分列表。
     """
-    model = load_kinflow_model(device)
-    if model is None or len(points) < 5:
-        pts, ts = generate_linear_prediction(points, timestamps, num_points, time_step)
-        return pts, ts, [1.0] * len(pts)
-    try:
-        return model.predict_with_confidence(
-            timestamps=timestamps, positions=points, num_points=num_points,
-            time_step=time_step, device=device, sigma=sigma, n_samples=n_samples,
-        )
-    except Exception as exc:
-        print(f"[预测] KinFlow 推理失败: {exc}，回退到线性外推")
-        pts, ts = generate_linear_prediction(points, timestamps, num_points, time_step)
-        return pts, ts, [1.0] * len(pts)
+    if timestamps is None or len(timestamps) == 0:
+        timestamps = list(range(len(points)))
+    points, timestamps = normalize_history(points, timestamps)
+    if not points:
+        return [], [], []
+    result = forecast(points, timestamps, num_points, time_step, device=device,
+                      sigma=sigma, n_samples=n_samples)
+    return result['prediction'], result['pred_times'], result['confidence'] or []
 
 
 def generate_kinflow_prediction(
@@ -282,6 +311,8 @@ def is_kinflow_model_available() -> bool:
 
 
 __all__ = [
+    "normalize_history",
+    "forecast",
     "load_kinflow_model",
     "generate_linear_prediction",
     "generate_kinflow_prediction",

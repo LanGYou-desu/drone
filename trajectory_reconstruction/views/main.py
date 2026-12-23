@@ -2,27 +2,34 @@
 页面路由 — 多页面渲染入口
 每个页面独立渲染，通过模板注入后端数据
 """
+import hashlib
+import json
 import os
+from uuid import uuid4
 
-from flask import Blueprint, render_template, request, jsonify
+from flask import Blueprint, render_template, request, jsonify, g
 
-from trajectory_reconstruction.core.state import detection_methods, APP_VERSION, METHOD_ORDER
+from trajectory_reconstruction.core.config.appearance import valid_color
+from trajectory_reconstruction.core.state import detection_methods, current_methods, APP_VERSION, METHOD_ORDER
 from trajectory_reconstruction.core.config.config_manager import ensure_config, save_config, PROJECT_ROOT
 
 main_bp = Blueprint('main', __name__)
+# 服务重启会清空预测文件，浏览器内的结果也应随之失效。
+_PREDICTION_SESSION = uuid4().hex
 
 def _page_context(active: str) -> dict:
     """构建页面公共上下文"""
     cfg = ensure_config()
     self_exists = os.path.isfile(os.path.join(PROJECT_ROOT, 'data', 'fact', 'self.npz')) or \
                   os.path.isfile(os.path.join(PROJECT_ROOT, 'data', 'fact', 'self.dat'))
+    methods = current_methods()
     # 按 METHOD_ORDER 固定顺序，再追加未曾枚举的平台
-    ordered_ids = [mid for mid in METHOD_ORDER if mid in detection_methods]
-    ordered_ids += [mid for mid in detection_methods if mid not in ordered_ids]
+    ordered_ids = [mid for mid in METHOD_ORDER if mid in methods]
+    ordered_ids += [mid for mid in methods if mid not in ordered_ids]
     ordered = {}
     for mid in ordered_ids:
-        m = detection_methods[mid]
-        if mid == 'self' and not self_exists:
+        m = methods[mid]
+        if mid == 'self' and not self_exists and 'video' not in g and not methods[mid].get('points'):
             continue
         if not m.get('enabled', True):
             continue
@@ -30,6 +37,8 @@ def _page_context(active: str) -> dict:
     from trajectory_reconstruction.services.sensor_service import get_collab_config
     collab = get_collab_config()
     return {
+        'video_mode': 'video' in g,
+        'live_mode': g.get('video', {}).get('source') == 'video',
         'methods_data': ordered,
         'pred_settings': cfg.get('prediction_settings', {}),
         'collab_config': collab,
@@ -54,6 +63,14 @@ def dashboard():
 def predict_page():
     """预测页 — 轨迹预测 + 3D 预览"""
     ctx = _page_context('predict')
+    from trajectory_reconstruction.core.prediction.prediction import normalize_history
+
+    # 页面和预测服务使用相同的有效观测，缓存只适用于当前历史和配置。
+    for mid, method in ctx['methods_data'].items():
+        points, times = normalize_history(method.get('points'), method.get('timestamps'))
+        ctx['methods_data'][mid] = dict(method, points=points, timestamps=times)
+    version = [_PREDICTION_SESSION, ctx['methods_data'], ctx['kinflow_config'], ctx['pred_settings']]
+    ctx['revision'] = hashlib.sha256(json.dumps(version, sort_keys=True).encode()).hexdigest()
     return render_template('predict.html', **ctx)
 
 
@@ -96,6 +113,10 @@ def api_weights():
     cfg = ensure_config()
     data = request.get_json(silent=True) or {}
     updated = False
+
+    colors = data.get('colors', {})
+    if not isinstance(colors, dict) or not all(valid_color(color) for color in colors.values()):
+        return jsonify(success=False, error='请使用六位十六进制颜色值'), 400
 
     # 更新平台设置（权重/名称/颜色）
     if 'synth_weights' in data:

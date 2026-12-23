@@ -117,6 +117,11 @@ class YOLODetector:
             # 将 PyTorch 格式 "cuda:N" 转换为 ultralytics 格式 "N"
             elif _device.startswith("cuda:"):
                 _device = _device.split(":")[-1]
+            if _device.isdigit():
+                import torch
+                if int(_device) >= torch.cuda.device_count():
+                    _device = "cpu"
+            self.device = _device
             self._model = YOLO(self.model_path)
             # 优先使用模型自带的类别名（自定义模型常见为 {0: 'drone'}），
             # 避免被误标为 COCO 的 "person"。

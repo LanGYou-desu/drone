@@ -395,3 +395,26 @@
   <rect x="3" y="3" width="10" height="10" rx="1.5"/>
 </svg>
 {%- endmacro %}
+
+{% macro settings_link(port, title) -%}
+<a class="btn btn-secondary btn-sm settings-link" href="http://127.0.0.1:{{ port }}/settings" title="前往{{ title }}">
+    {{ title }}
+    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+         stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 10h14m-6-6 6 6-6 6"/>
+    </svg>
+</a>
+{%- endmacro %}
+
+{% macro settings_nav(sections) -%}
+<nav class="section-links" aria-label="设置导航" style="grid-row-end:span {{ sections|length }}">
+    <strong>设置导航</strong>
+    {% for id, (icon, title) in sections.items() %}
+    <a href="#{{ id }}">{{ icon() }} {{ title }}</a>
+    {% endfor %}
+</nav>
+{%- endmacro %}
+
+{% macro section_header(section) -%}
+<div class="card-header"><h3>{{ section[0]() }} {{ section[1] }}</h3></div>
+{%- endmacro %}

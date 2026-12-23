@@ -81,7 +81,7 @@ class SyncMetrics:
             'coverage': {k: round(v, 4) for k, v in self.coverage.items()},
             'max_gap': {k: round(v, 4) for k, v in self.max_gap.items()},
             'jitter': {k: round(v, 6) for k, v in self.jitter.items()},
-            'residual': {k: round(v, 4) for k, v in self.residual.items()},
+            'residual': {k: round(v, 4) if np.isfinite(v) else None for k, v in self.residual.items()},
             'n_points': dict(self.n_points),
             'simulated_offsets': {k: round(v, 4) for k, v in self.simulated_offsets.items()},
             'recovery_error': {k: round(v, 4) for k, v in self.recovery_error.items()},
@@ -409,8 +409,10 @@ def synchronize(
     stack = np.full((len(corrected), len(grid), 3), np.nan)
     for i, sid in enumerate(corrected):
         stack[i] = aligned[sid]
-    with np.errstate(all='ignore'):
-        consensus = np.nanmedian(stack, axis=0)
+    # 并行采集暂停时可能同时缺测，保留空帧且避免空切片警告。
+    observed = np.isfinite(stack).any(axis=0)
+    consensus = np.full(stack.shape[1:], np.nan)
+    consensus[observed] = np.nanmedian(stack[:, observed], axis=0)
     for i, sid in enumerate(corrected):
         diff = np.linalg.norm(aligned[sid] - consensus, axis=1)
         valid = np.isfinite(diff)

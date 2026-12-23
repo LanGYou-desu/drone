@@ -14,6 +14,9 @@ from trajectory_reconstruction.core.config.config_manager import ensure_config, 
 
 def _data_dir(subdir: str = 'fact') -> str:
     """返回 data/ 子目录的绝对路径"""
+    from flask import has_request_context, g
+    if subdir == 'predict' and has_request_context() and 'video_methods' in g:
+        return os.path.join(_PROJECT_ROOT, 'data', 'live', 'predictions', g.video_key)
     return os.path.join(_PROJECT_ROOT, 'data', subdir)
 
 
@@ -109,7 +112,7 @@ def save_trajectory_file(base_path: str, points: list[list[float]],
     os.makedirs(os.path.dirname(path) if os.path.dirname(path) else '.', exist_ok=True)
     np.savez(path,
              positions=np.array(points, dtype=np.float32),
-             timestamps=np.array(timestamps, dtype=np.float32))
+             timestamps=np.array(timestamps, dtype=np.float64))
     print(f'[OK] 轨迹已保存至 {path} ({len(points)} 个点)')
 
 

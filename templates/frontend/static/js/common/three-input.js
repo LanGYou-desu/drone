@@ -92,12 +92,32 @@ export function bindCoordTooltip(renderer, camera, lines, predLines, tipId = 'co
     });
 }
 
-/** 绑定窗口 resize */
-export function bindResize(camera, renderer, labelRenderer) {
-    window.addEventListener('resize', () => {
-        camera.aspect = window.innerWidth / window.innerHeight;
+/** 按实际容器尺寸渲染，避免导航栏占用的高度导致画布被裁剪。 */
+export function bindResize(camera, renderer, labelRenderer, fit) {
+    const container = renderer.domElement.parentElement;
+    new ResizeObserver(() => {
+        const { clientWidth: width, clientHeight: height } = container;
+        if (!width || !height) return;
+        camera.aspect = width / height;
         camera.updateProjectionMatrix();
-        renderer.setSize(window.innerWidth, window.innerHeight);
-        labelRenderer.setSize(window.innerWidth, window.innerHeight);
-    });
+        renderer.setSize(width, height);
+        labelRenderer.setSize(width, height);
+        fit();
+    }).observe(container);
+}
+
+export function bindViewerPanels() {
+    const compact = matchMedia('(max-width: 940px), (max-height: 560px)');
+    const panels = document.querySelectorAll('.trajectory-view details');
+    function adaptPanels() {
+        panels.forEach(panel => panel.open = !compact.matches);
+    }
+    adaptPanels();
+    compact.addEventListener('change', adaptPanels);
+    panels.forEach(panel => panel.addEventListener('toggle', () => {
+        if (panel.open && compact.matches) {
+            panels.forEach(other => { if (other !== panel) other.open = false; });
+        }
+    }));
+    return { panels, compact };
 }

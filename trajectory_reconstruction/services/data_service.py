@@ -4,7 +4,7 @@
 import os
 from typing import Optional
 
-from trajectory_reconstruction.core.state import detection_methods
+from trajectory_reconstruction.core.state import detection_methods, current_methods
 from trajectory_reconstruction.core.config.config_manager import save_config, ensure_config, PROJECT_ROOT
 from trajectory_reconstruction.core.io.data_loader import (
     load_trajectory_file, save_trajectory_file, load_default_data,
@@ -167,9 +167,9 @@ def _auto_synthesize():
 
 
 def _ensure_synthetic_method():
-    """确保综合平台存在于 detection_methods"""
-    if 'synthetic' not in detection_methods:
-        detection_methods['synthetic'] = {
+    """确保综合平台存在于 current_methods()"""
+    if 'synthetic' not in current_methods():
+        current_methods()['synthetic'] = {
             'name': '综合',
             'color': '#ffffff',
             'visible': True,
@@ -188,9 +188,10 @@ def synthesize_trajectory(params: dict | None = None) -> dict:
     而是先对齐时间轴、按精度加权融合同一目标，再做异常点剔除/补洞/平滑。
     传感器不足 2 路或管线异常时回退到加权平均。
     """
+    methods = current_methods()
     active = {}
     for mid in ['visible', 'infrared', 'radar', 'self']:
-        m = detection_methods.get(mid)
+        m = methods.get(mid)
         if m and m.get('enabled', True) and m.get('points') and len(m['points']) >= 2:
             w = m.get('weight', 1.0)
             if w > 0:
@@ -199,11 +200,18 @@ def synthesize_trajectory(params: dict | None = None) -> dict:
     if len(active) == 0:
         return {'success': False, 'error': '没有可用的平台'}
 
-    if len(active) >= 2:
+    video = methods is not detection_methods
+    if len(active) >= 2 or (video and len(methods[next(iter(active))]['points']) >= 3):
         rebuilt = _synthesize_by_reconstruction(list(active.keys()), params)
         if rebuilt is not None:
             return rebuilt
 
+    if video:
+        if len(active) > 1:
+            return {'success': False, 'error': '平台尚无可用的同步轨迹'}
+        raw = methods[next(iter(active))]
+        methods['synthetic'].update(points=raw['points'], timestamps=raw['timestamps'])
+        return {'success': True, 'mode': 'raw', 'point_count': len(raw['points'])}
     return _weighted_synthesis(active)
 
 
@@ -241,11 +249,12 @@ def _synthesize_by_reconstruction(platforms: list, params: dict | None = None) -
         'reconstruction': result.get('reconstruction_metrics') or {},
         'sensor_meta': result.get('sensor_meta') or {},
     }
-    detection_methods['synthetic']['points'] = [list(p) for _, p in pairs]
-    detection_methods['synthetic']['timestamps'] = [float(t) for t, _ in pairs]
-    detection_methods['synthetic']['visible'] = True
-    detection_methods['synthetic']['pipeline'] = pipeline
-    save_metadata()
+    current_methods()['synthetic']['points'] = [list(p) for _, p in pairs]
+    current_methods()['synthetic']['timestamps'] = [float(t) for t, _ in pairs]
+    current_methods()['synthetic']['visible'] = True
+    current_methods()['synthetic']['pipeline'] = pipeline
+    if current_methods() is detection_methods:
+        save_metadata()
 
     return {
         'success': True,

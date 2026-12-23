@@ -31,6 +31,9 @@ def create_app() -> Flask:
         static_folder=None,
     )
     app.jinja_loader.searchpath.insert(0, shared_templates)
+    app.jinja_env.auto_reload = True
+    from trajectory_reconstruction.core.config.appearance import register_appearance
+    register_appearance(app)
 
     # ── 静态文件 ──────────────────────────────────
 
@@ -40,6 +43,10 @@ def create_app() -> Flask:
         if os.path.isfile(own):
             return send_from_directory(_OWN_STATIC, filename)
         return send_from_directory(shared_static, filename)
+
+    @app.route('/favicon.ico')
+    def favicon():
+        return send_from_directory(shared_static, 'favicon.svg')
 
     @app.after_request
     def _no_cache(response):

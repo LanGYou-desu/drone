@@ -4,11 +4,10 @@
 import { toast } from '../common/toast.js';
 import { lerp } from '../common/utils.js';
 import { buildAxes, getSceneBackground, getFogColor, getGridColor, buildLights } from '../common/three-utils.js';
-import { bindWASD, bindCoordTooltip, bindResize } from '../common/three-input.js';
+import { bindWASD, bindCoordTooltip, bindResize, bindViewerPanels } from '../common/three-input.js';
 
-const { methodsData, predSettings } = window._PAGE_DATA_ || {};
+const { methodsData } = window._PAGE_DATA_ || {};
 const detectionMethods = methodsData || {};
-const predCfg = predSettings || {};
 
 let scene, camera, renderer, controls, THREE, CSS2DObject;
 let lines = {}, predLines = {};
@@ -18,15 +17,51 @@ let animElapsed = 0;
 let animRange = { start: 0, end: 0 };
 const PREDICT_KEY = 'predictedData';
 
-// 从 sessionStorage 恢复预测数据
+// 会话中的结果只对当前数据版本有效。
+const $ = id => document.getElementById(id);
+const { revision } = window._PAGE_DATA_;
+const platform = $('predictPlatform');
+const mode = $('forecastMode');
+const slider = $('numPointsSlider');
+const stepInput = $('timeStep');
+const { panels, compact } = bindViewerPanels();
 let predictedData = {};
-try {
-    const saved = sessionStorage.getItem(PREDICT_KEY);
-    if (saved) predictedData = JSON.parse(saved);
-} catch {}
+let tracks = {};
+let predictionStart = null;
+let ready = false;
+let lastRequest = '';
+
+function requestKey() {
+    return JSON.stringify([platform.value, mode.value, Number(slider.value), Number(stepInput.value)]);
+}
+
+function restorePredictions() {
+    try {
+        if (sessionStorage.getItem('predictionRevision') !== revision) return;
+        const saved = JSON.parse(sessionStorage.getItem(PREDICT_KEY));
+        if (!saved || !Object.keys(saved).length) return;
+        for (const [id, pred] of Object.entries(saved)) {
+            if (!detectionMethods[id] || !Array.isArray(pred.pred_times)
+                || pred.pred_times.length < 2 || !pred.pred_times.every(Number.isFinite)
+                || pred.prediction?.length !== pred.pred_times.length
+                || !pred.prediction.every(p => p.length === 3 && p.every(Number.isFinite))) return;
+        }
+        lastRequest = sessionStorage.getItem('predictionRequest');
+        if (!lastRequest) return;
+        predictedData = saved;
+        mode.value = sessionStorage.getItem('predictionMode') || 'auto';
+        platform.value = sessionStorage.getItem('predictionPlatform') || 'all';
+    } catch { /* 浏览器可能禁用存储 */ }
+}
 
 function savePredictedData() {
-    try { sessionStorage.setItem(PREDICT_KEY, JSON.stringify(predictedData)); } catch {}
+    try {
+        sessionStorage.setItem(PREDICT_KEY, JSON.stringify(predictedData));
+        sessionStorage.setItem('predictionRequest', lastRequest);
+        sessionStorage.setItem('predictionPlatform', platform.value);
+        sessionStorage.setItem('predictionMode', mode.value);
+        sessionStorage.setItem('predictionRevision', revision);
+    } catch { /* 无持久化时继续本次预览 */ }
 }
 
 // ═══════════════════════════ 3D 场景 ═══════════════════════════
@@ -38,7 +73,7 @@ async function initViewer() {
     CSS2DObject = css.CSS2DObject;
 
     const container = document.getElementById('predictViewer');
-    const W = window.innerWidth, H = window.innerHeight;
+    const W = container.clientWidth, H = container.clientHeight;
 
     scene = new THREE.Scene();
     scene.background = new THREE.Color(getSceneBackground());
@@ -54,7 +89,7 @@ async function initViewer() {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    
+
     renderer.toneMappingExposure = 1.2;
     container.appendChild(renderer.domElement);
 
@@ -97,7 +132,7 @@ async function initViewer() {
     }
     loop();
 
-    bindResize(camera, renderer, labelRenderer);
+    bindResize(camera, renderer, labelRenderer, fitCameraToData);
     bindWASD(camera, controls, () => (window._PAGE_DATA_ && window._PAGE_DATA_.cameraSpeed) || 0.12);
     bindCoordTooltip(renderer, camera, lines, predLines, 'coordTooltip');
     document.addEventListener('keydown', e => {
@@ -108,100 +143,68 @@ async function initViewer() {
     });
 
     drawTrails();
-    renderCachedPredictions();
-    fitCameraToData();
-    calcRange();
 }
 
-/** 首屏按当前轨迹范围自动取景（只执行一次，避免打断用户视角） */
 function fitCameraToData() {
-    const pts = [];
-    for (const d of Object.values(detectionMethods)) {
-        if (!d.visible || !d.points) continue;
-        d.points.forEach(p => { if (p && p.length === 3) pts.push(p); });
-    }
-    if (!pts.length) return;
+    if (!controls) return;
     const box = new THREE.Box3();
-    pts.forEach(p => box.expandByPoint(new THREE.Vector3(p[0], p[1], p[2])));
-    const center = new THREE.Vector3();
-    const size = new THREE.Vector3();
-    box.getCenter(center);
-    box.getSize(size);
-    const r = Math.max(size.length() * 0.6, 5);
+    for (const track of Object.values(tracks)) {
+        for (const point of track.points) box.expandByPoint(new THREE.Vector3(...point));
+    }
+    if (box.isEmpty()) return;
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    const radius = Math.max(size.length() / 2, 3);
+    const distance = radius * 1.15 / (Math.sin(camera.fov * Math.PI / 360) * Math.min(1, camera.aspect));
     controls.target.copy(center);
-    camera.position.set(center.x + r * 1.0, center.y + r * 0.55, center.z + r * 1.25);
-    camera.lookAt(center);
+    controls.maxDistance = Math.max(200, distance * 3);
+    camera.far = Math.max(500, distance * 5);
+    camera.updateProjectionMatrix();
+    scene.fog.near = distance + radius;
+    scene.fog.far = scene.fog.near * 2;
+    camera.position.set(1, 0.65, 1.25).normalize().multiplyScalar(distance).add(center);
     controls.update();
 }
 
-// 预测段绘制: 延续该轨迹自身的视觉语言 + 终点标签（缓存恢复与实时预测共用）
-function drawPrediction(mid, pred) {
-    const isRecon = mid === 'synthetic';
-    const color = isRecon ? RECON_COLOR : (detectionMethods[mid]?.color || '#ffffff');
-    const pts = pred.prediction.map(p => new THREE.Vector3(p[0], p[1], p[2]));
-
-    let line;
-    if (isRecon) {
-        line = buildReconTrail(pred.prediction, 0.055, 0.6);   // 比历史管更细、略透明
-    } else {
-        line = new THREE.Line(
-            new THREE.BufferGeometry().setFromPoints(pts),
-            new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.7 })
-        );
-    }
-    if (line) scene.add(line);
-
-    const grp = new THREE.Group();
-    const mat = new THREE.MeshStandardMaterial({
-        color, emissive: color, emissiveIntensity: isRecon ? 0.3 : 0.2,
-        transparent: true, opacity: isRecon ? 0.65 : 0.75, roughness: 0.3,
+function drawPrediction(mid, pred, showLabel) {
+    const color = showLabel ? 0xffaf48 : detectionMethods[mid].color;
+    const pts = pred.prediction.map(p => new THREE.Vector3(...p));
+    // 异步平台需要显示从末次观测到公共时间起点的衔接段。
+    const history = detectionMethods[mid].points;
+    const path = pred.start_offset_s > 0 && history.length
+        ? [new THREE.Vector3(...history.at(-1)), ...pts] : pts;
+    const line = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(path),
+        new THREE.LineDashedMaterial({ color, dashSize: 0.42, gapSize: 0.2 })
+    );
+    line.computeLineDistances();
+    const points = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.5 });
+    const geometry = new THREE.SphereGeometry(0.09, 10, 10);
+    pts.forEach((p, idx) => {
+        const sphere = new THREE.Mesh(geometry, mat);
+        sphere.position.copy(p);
+        sphere.userData = { ts: pred.pred_times, idx };
+        points.add(sphere);
     });
-    const size = isRecon ? 0.045 : 0.05;
-    pred.prediction.forEach((p, i) => {
-        const s = new THREE.Mesh(new THREE.SphereGeometry(size, 10, 10), mat);
-        s.position.set(p[0], p[1], p[2]);
-        s.userData = { pts: pred.prediction, ts: pred.pred_times, idx: i };
-        grp.add(s);
-    });
-    scene.add(grp);
-
-    // 预测终点标签（与"起点"标签风格一致，便于确认预测段位置）
-    const div = document.createElement('div');
-    const last = pred.pred_times?.[pred.pred_times.length - 1];
-    div.textContent = '预测终点' + (last != null ? ' ' + Number(last).toFixed(1) + 's' : '');
-    div.style.cssText = 'color:#fff;font-size:10px;font-weight:600;background:rgba(0,0,0,0.7);'
-        + 'padding:2px 8px;border-radius:10px;white-space:nowrap;';
-    const label = new CSS2DObject(div);
-    const end = pts[pts.length - 1];
-    label.position.set(end.x, end.y, end.z);
-    scene.add(label);
-
-    predLines[mid] = { line, points: grp, label };
-    return predLines[mid];
-}
-
-function renderCachedPredictions() {
-    if (!Object.keys(predictedData).length) return;
-    for (const [mid, pred] of Object.entries(predictedData)) {
-        const m = detectionMethods[mid];
-        if (!m || !m.visible) continue;
-        if (!pred.prediction?.length) continue;
-        drawPrediction(mid, pred);
-    }
-    // 在平台状态面板下显示预测结果
-    for (const [mid, pred] of Object.entries(predictedData)) {
-        const el = document.getElementById('pred-' + mid);
-        if (el) {
-            el.style.display = '';
-            el.textContent = '预测 ' + (pred.prediction.length - 1) + ' 点';
-        }
+    scene.add(line, points);
+    predLines[mid] = { line, points };
+    if (showLabel) {
+        const div = document.createElement('div');
+        const duration = pred.pred_times.at(-1) - pred.pred_times[0];
+        div.textContent = detectionMethods[mid].name + ' · 预测终点 +' + duration.toFixed(2) + ' s';
+        div.style.cssText = 'color:#ffd59b;font-size:11px;background:#302415ed;padding:3px 8px;border-radius:6px;white-space:nowrap;margin-top:-24px';
+        const label = new CSS2DObject(div);
+        label.position.copy(pts.at(-1));
+        scene.add(label);
+        predLines[mid].label = label;
     }
 }
 
 // 起点标记
 let startMarkers = {};
 
-const RECON_COLOR = 0x4fc3f7;
+const RECON_COLOR = detectionMethods.synthetic?.color || '#4fc3f7';
 
 /** 综合轨迹（重建结果）: 青色管状体，与总览保持一致 */
 function buildReconTrail(points, radius = 0.1, opacity = 1) {
@@ -307,9 +310,10 @@ function drawTrails() {
             color, emissive: color, emissiveIntensity: isRecon ? 0.3 : 0.1,
             roughness: 0.35, transparent: !isRecon, opacity: isRecon ? 1 : 0.4,
         });
+        const geometry = new THREE.SphereGeometry(size, 10, 10);
         data.points.forEach((p, i) => {
             if (i % every) return;
-            const s = new THREE.Mesh(new THREE.SphereGeometry(size, 10, 10), mat);
+            const s = new THREE.Mesh(geometry, mat);
             s.position.set(p[0], p[1], p[2]);
             s.userData = { pts: data.points, ts: data.timestamps, idx: i };
             grp.add(s);
@@ -332,96 +336,121 @@ function drawTrails() {
 }
 
 function removeObj(obj) {
-    if (!obj) return;
-    if (obj.line) scene.remove(obj.line);
-    if (obj.points) scene.remove(obj.points);
-    if (obj.label) scene.remove(obj.label);
+    const resources = new Set();
+    for (const root of Object.values(obj)) {
+        if (!root) continue;
+        scene.remove(root);
+        root.traverse(child => {
+            if (child.geometry) resources.add(child.geometry);
+            if (child.material) resources.add(child.material);
+        });
+    }
+    resources.forEach(item => item.dispose());
 }
 
-// ═══════════════════════════ 预测 ═══════════════════════════
+const reasons = {
+    selected: '手动选择', disabled: '模型已关闭', short_history: '历史少于 5 点',
+    unavailable: '模型不可用', inference_failed: '模型推理异常',
+};
 
-async function runPrediction() {
-    const platform = document.getElementById('predictPlatform').value;
-    const numPoints = parseInt(document.getElementById('numPointsSlider').value);
-    const timeStep = parseFloat(document.getElementById('timeStep').value) || predCfg.defaultTimeStep || 0.5;
-    const btn = document.getElementById('predictBtn');
+function describe(pred) {
+    const n = pred.pred_times.length - 1;
+    if (pred.source === 'linear') return n + ' 点 · 线性外推 · ' + (reasons[pred.fallback_reason] || '无模型评分');
+    if (pred.source === 'weighted') return n + ' 点 · 加权合成';
+    const score = pred.confidence?.at(-1);
+    return n + ' 点 · KinFlow' + (score != null ? ' · 末端 ' + score.toFixed(2) : '');
+}
 
-    btn.disabled = true; btn.textContent = '预测中...';
+function renderResults() {
+    pauseAnim();
+    for (const obj of Object.values(predLines)) removeObj(obj);
+    for (const id in predLines) delete predLines[id];
+    for (const sphere of Object.values(movingSpheres)) removeObj({ sphere });
+    movingSpheres = {};
+    tracks = {};
+    const ids = Object.keys(predictedData).filter(id => detectionMethods[id]?.visible);
+    const primary = ids.includes('synthetic') ? 'synthetic' : ids[0];
+    predictionStart = primary ? predictedData[primary].pred_times[0] : null;
+    let min = Infinity, max = -Infinity;
+    for (const [id, data] of Object.entries(detectionMethods)) {
+        if (!data.visible) continue;
+        const pred = predictedData[id];
+        const points = [...data.points], times = [...data.timestamps];
+        $('pred-' + id).textContent = pred ? describe(pred) : '';
+        if (pred) {
+            const skip = times.at(-1) === pred.pred_times[0] ? 1 : 0;
+            points.push(...pred.prediction.slice(skip));
+            times.push(...pred.pred_times.slice(skip));
+            if (controls) drawPrediction(id, pred, id === primary);
+        }
+        if (times.length < 2) continue;
+        min = Math.min(min, times[0]);
+        max = Math.max(max, times.at(-1));
+        tracks[id] = { points, times, fields: $('stat-' + id).querySelectorAll('b') };
+    }
+    animRange = min < max ? { start: min, end: max } : { start: 0, end: 0 };
+    $('jumpBtn').disabled = predictionStart === null;
+    $('playBtn').disabled = $('animProgress').disabled = !(min < max);
+    $('animEndLabel').textContent = (animRange.end - animRange.start).toFixed(2) + 's';
+    const results = Object.values(predictedData);
+    const models = results.filter(p => p.source === 'kinflow');
+    const notes = [];
+    if (models.length) {
+        const horizon = models[0].model_horizon_s;
+        const extended = models.some(p => p.start_offset_s + p.pred_times.at(-1) - p.pred_times[0] > horizon + 1e-6);
+        notes.push('模型覆盖观测后 ' + horizon.toFixed(2) + ' 秒' + (extended ? '，超出部分为运动外推' : ''));
+        notes.push('末端评分仅反映时长衰减');
+    }
+    const linear = results.filter(p => p.source === 'linear');
+    if (linear.length) notes.push(linear.length + ' 路采用线性外推，无置信度');
+    if (results.length && !ids.length) notes.push('结果平台已隐藏，可在总览中开启');
+    $('confidenceHint').dataset.summary = notes.join('。');
+    updateSummary();
+    fitCameraToData();
+    seek(predictionStart === null ? 0 : predictionStart - animRange.start);
+}
 
+async function runPrediction(event) {
+    event.preventDefault();
+    if (!ready || $('predictBtn').disabled) return;
+    const btn = $('predictBtn');
+    const original = btn.innerHTML;
+    const isAll = platform.value === 'all';
+    const body = { mode: mode.value, num_points: Number(slider.value), time_step: Number(stepInput.value) };
+    if (!isAll) body.method_id = platform.value;
+    const inputs = [btn, platform, mode, stepInput, slider];
+    inputs.forEach(el => el.disabled = true);
+    btn.textContent = '正在预测…';
     try {
-        const isAll = platform === 'all';
-        const body = isAll
-            ? { num_points: numPoints, time_step: timeStep }
-            : { method_id: platform, points: detectionMethods[platform]?.points || [],
-                timestamps: detectionMethods[platform]?.timestamps || [],
-                num_points: numPoints, time_step: timeStep };
-
         const resp = await fetch(isAll ? '/api/predict_all' : '/api/predict', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
         });
         const result = await resp.json();
-
-        // 清除旧预测线
-        for (const id in predLines) { removeObj(predLines[id]); delete predLines[id]; }
-        predictedData = {};
-
-        if (result.success) {
-            const results = isAll ? result.results : { [platform]: { prediction: result.prediction, pred_times: result.pred_times } };
-
-            for (const [mid, pred] of Object.entries(results)) {
-                if (!pred.prediction?.length) continue;
-                predictedData[mid] = pred;
-
-                drawPrediction(mid, pred);
-
-                // 在平台状态下方显示预测点数
-                const el = document.getElementById('pred-' + mid);
-                if (el) { el.style.display = ''; el.textContent = '预测 ' + (pred.prediction.length - 1) + ' 点'; }
+        if (!resp.ok || !result.success) throw new Error(result.error || '暂时无法预测');
+        if (result.history) {
+            if (Object.keys(result.history).sort().join() !== Object.keys(detectionMethods).sort().join()) {
+                throw new Error('输入平台已切换，请刷新后预测');
             }
-            savePredictedData();
-            calcRange();
-            // 末端置信度提示（长视界为运动模型外推）
-            const confEl = document.getElementById('confidenceHint');
-            if (confEl) {
-                const conf = result.confidence;
-                if (conf && conf.length) {
-                    const last = Number(conf[conf.length - 1]);
-                    confEl.textContent = '末端置信度 ' + last.toFixed(2)
-                        + (last < 0.5 ? ' · 长视界外推，仅供参考' : '');
-                } else {
-                    confEl.textContent = '';
-                }
+            Object.assign(detectionMethods, result.history);
+            for (const [id, m] of Object.entries(detectionMethods)) {
+                const label = document.querySelector('#stat-' + id + ' header span:last-child');
+                if (label) label.textContent = m.points.length + ' 点';
             }
-            toast.success('预测完成，可播放动画查看');
-        } else {
-            toast.error('预测失败: ' + (result.error || ''));
+            delete result.history;
         }
+        predictedData = isAll ? result.results : { [platform.value]: result };
+        lastRequest = requestKey();
+        renderResults();
+        savePredictedData();
+        if (compact.matches) panels.forEach(panel => panel.open = false);
+        toast.success(predictionStart === null ? '预测完成，所选平台已隐藏' : '预测完成，已定位到预测起点');
     } catch (e) {
-        toast.error('请求失败: ' + e.message);
+        toast.error('预测失败 · ' + e.message);
     } finally {
-        btn.disabled = false; btn.innerHTML = '<svg width="1em" height="1em" viewBox="0 0 16 16" fill="currentColor" style="vertical-align:text-bottom;"><polygon points="9,1 3,9 7,9 6,15 13,7 9,7"/></svg> 开始预测';
+        inputs.forEach(el => el.disabled = false);
+        btn.innerHTML = original;
     }
-}
-
-// ═══════════════════════════ 动画播放（历史+预测全程）══════════════════════════
-
-
-function calcRange() {
-    let min = Infinity, max = -Infinity;
-    // 历史轨迹时间范围
-    for (const id in detectionMethods) {
-        const ts = detectionMethods[id]?.timestamps;
-        if (ts?.length) { min = Math.min(min, ts[0]); max = Math.max(max, ts[ts.length-1]); }
-    }
-    // 预测时间范围
-    for (const id in predictedData) {
-        const times = predictedData[id]?.pred_times;
-        if (times?.length) max = Math.max(max, times[times.length-1]);
-    }
-    animRange = { start: min === Infinity ? 0 : min, end: max === -Infinity ? 0 : max };
-    document.getElementById('animTimeLabel').textContent = animRange.start.toFixed(1) + 's';
-    document.getElementById('animEndLabel').textContent = animRange.end.toFixed(1) + 's';
 }
 
 function makeGlowSphere(color) {
@@ -435,285 +464,137 @@ function makeGlowSphere(color) {
     return g;
 }
 
-function togglePlay() {
-    if (animActive) { pauseAnim(); return; }
-    startAnim(animElapsed >= animRange.end - animRange.start);
-}
-
-function startAnim(fromStart = false) {
-    if (fromStart) animElapsed = 0;
-    if (!THREE) { toast.warning('3D 场景加载中，请稍候'); return; }
-
-    calcRange();
-    if (animRange.end <= animRange.start) { toast.warning('无有效时间数据'); return; }
-    if (animElapsed >= animRange.end - animRange.start) animElapsed = 0;
-
-    animActive = true;
-    document.getElementById('playBtn').innerHTML = '<svg width="1em" height="1em" viewBox="0 0 16 16" fill="currentColor" style="vertical-align:text-bottom;"><rect x="3" y="2" width="3.5" height="12" rx="0.5"/><rect x="9.5" y="2" width="3.5" height="12" rx="0.5"/></svg> 暂停';
-
-    // 收集参与播放的平台
-    const playIds = new Set();
-    for (const id in predictedData) playIds.add(id);
-    for (const [id, d] of Object.entries(detectionMethods)) {
-        if (d.visible && d.points?.length >= 2) playIds.add(id);
-    }
-
-    // 仅在首次播放或重播时创建球体
-    if (fromStart || Object.keys(movingSpheres).length === 0) {
-        for (const id in movingSpheres) { scene.remove(movingSpheres[id]); delete movingSpheres[id]; }
-        for (const id of playIds) {
-            const color = detectionMethods[id]?.color || '#fff';
-            const sphere = makeGlowSphere(color);
-            scene.add(sphere);
-            movingSpheres[id] = sphere;
-        }
-    }
-
-    const startWall = performance.now();
-    const startElapsed = animElapsed;
+// 播放和拖动共用同一条时间轴，进度始终以首帧为零点。
+function seek(elapsed) {
     const duration = animRange.end - animRange.start;
-    const progressBar = document.getElementById('animProgress');
-
-    // 设置进度条范围
-    if (fromStart) {
-        document.getElementById('animTimeLabel').textContent = animRange.start.toFixed(1) + 's';
-        document.getElementById('animEndLabel').textContent = animRange.end.toFixed(1) + 's';
+    animElapsed = Math.max(0, Math.min(elapsed, duration));
+    const ts = animRange.start + animElapsed;
+    const progress = duration ? animElapsed * 100 / duration : 0;
+    $('animProgress').value = progress;
+    $('animProgress').style.setProperty('--progress', progress + '%');
+    $('animTimeLabel').textContent = animElapsed.toFixed(2) + 's';
+    for (const [id, { points, times, fields }] of Object.entries(tracks)) {
+        const active = ts >= times[0] - 1e-6 && ts <= times.at(-1) + 1e-6;
+        if (!active) {
+            if (movingSpheres[id]) movingSpheres[id].visible = false;
+            fields.forEach(field => field.textContent = '—');
+            continue;
+        }
+        const pos = lerp(points, times, ts);
+        if (controls) {
+            if (!movingSpheres[id]) {
+                movingSpheres[id] = makeGlowSphere(detectionMethods[id].color);
+                scene.add(movingSpheres[id]);
+            }
+            movingSpheres[id].position.set(...pos);
+            movingSpheres[id].visible = true;
+        }
+        const t0 = Math.max(times[0], ts - 0.1);
+        const t1 = Math.min(times.at(-1), Math.max(ts, t0 + 0.1));
+        const prev = lerp(points, times, t0);
+        const next = lerp(points, times, t1);
+        const dx = next[0] - prev[0], dz = next[2] - prev[2];
+        const speed = Math.hypot(dx, dz) / (t1 - t0);
+        fields[0].textContent = speed.toFixed(1) + ' m/s';
+        fields[1].textContent = pos[1].toFixed(1) + ' m';
+        fields[2].textContent = speed < 0.01 ? '—' : (Math.atan2(dz, dx) * 180 / Math.PI).toFixed(0) + '°';
     }
-
-    const updateProgress = (ts) => {
-        const pct = ((ts - animRange.start) / duration) * 100;
-        if (progressBar) progressBar.value = Math.min(100, Math.max(0, pct));
-        document.getElementById('animTimeLabel').textContent = ts.toFixed(1) + 's';
-        // 更新轨迹信息
-        updateStats(ts);
-    };
-
-    const step = now => {
-        if (!animActive) { return; }
-        animElapsed = startElapsed + (now - startWall) / 1000 * animSpeed;
-        const ts = Math.min(animRange.start + animElapsed, animRange.end);
-        updateProgress(ts);
-
-        if (ts >= animRange.end) {
-            for (const id of playIds) {
-                const pred = predictedData[id];
-                if (pred?.prediction?.length) {
-                    const last = pred.prediction[pred.prediction.length-1];
-                    movingSpheres[id]?.position.set(last[0], last[1], last[2]);
-                }
-            }
-            pauseAnim();
-            updateProgress(animRange.end);
-            return;
-        }
-
-        for (const id of playIds) {
-            const data = detectionMethods[id];
-            const s = movingSpheres[id];
-            if (!s) continue;
-            const histPts = data?.points, histTs = data?.timestamps;
-            if (histPts?.length && histTs?.length && ts <= histTs[histTs.length-1]) {
-                const pos = lerp(histPts, histTs, ts);
-                if (pos) { s.position.set(pos[0], pos[1], pos[2]); s.visible = true; continue; }
-            }
-            const pred = predictedData[id];
-            if (pred?.prediction?.length && pred?.pred_times?.length && ts <= pred.pred_times[pred.pred_times.length-1]) {
-                const pos = lerp(pred.prediction, pred.pred_times, ts);
-                if (pos) { s.position.set(pos[0], pos[1], pos[2]); s.visible = true; continue; }
-            }
-            s.visible = false;
-        }
-        animId = requestAnimationFrame(step);
-    };
-    animId = requestAnimationFrame(step);
-    toast.show('全程轨迹播放');
 }
 
 function pauseAnim() {
-    if (animId) cancelAnimationFrame(animId);
-    animActive = false; animId = null;
-    document.getElementById('playBtn').innerHTML = '<svg width="1em" height="1em" viewBox="0 0 16 16" fill="currentColor" style="vertical-align:text-bottom;"><polygon points="4,2 13,8 4,14"/></svg> 播放';
-    const ts = animRange.start + animElapsed;
-    updateStats(ts < animRange.end ? ts : undefined);
+    cancelAnimationFrame(animId);
+    animActive = false;
+    $('playBtn').children[0].hidden = false;
+    $('playBtn').children[1].hidden = true;
 }
 
-function stopAnim() {
-    if (animId) cancelAnimationFrame(animId);
-    animActive = false; animId = null;
-    animElapsed = 0;
-    const bar = document.getElementById('animProgress');
-    if (bar) bar.value = 0;
-    document.getElementById('playBtn').innerHTML = '<svg width="1em" height="1em" viewBox="0 0 16 16" fill="currentColor" style="vertical-align:text-bottom;"><polygon points="4,2 13,8 4,14"/></svg> 播放';
-    for (const id in movingSpheres) {
-        scene.remove(movingSpheres[id]);
-        delete movingSpheres[id];
+function togglePlay() {
+    if (animActive) return pauseAnim();
+    if (!ready || $('playBtn').disabled) return;
+    const duration = animRange.end - animRange.start;
+    if (animElapsed >= duration) seek(0);
+    animActive = true;
+    $('playBtn').children[0].hidden = true;
+    $('playBtn').children[1].hidden = false;
+    let last = performance.now();
+    function frame(now) {
+        seek(animElapsed + Math.max(0, now - last) * animSpeed / 1000);
+        last = now;
+        if (animElapsed >= duration) pauseAnim();
+        else animId = requestAnimationFrame(frame);
     }
+    animId = requestAnimationFrame(frame);
 }
 
-// ═══════════════════════════ 平台状态更新 ═══════════════════════════
-
-function updateStats(ts) {
-    for (const [id, data] of Object.entries(detectionMethods)) {
-        const container = document.getElementById('stat-' + id);
-        if (!container) continue;
-        container.style.display = data.visible ? '' : 'none';
-        if (!data.visible) continue;
-
-        const histPts = data.points || [];
-        const histTs = data.timestamps || [];
-        const pred = predictedData[id];
-        const predPts = pred?.prediction || [];
-        const predTs = pred?.pred_times || [];
-
-        // 合并历史+预测数据用于插值
-        let allPts = [...histPts], allTs = [...histTs];
-        if (predPts.length && predTs.length) {
-            // 跳过预测第一个点（=历史最后点，避免重复）
-            allPts = [...histPts, ...predPts.slice(1)];
-            allTs = [...histTs, ...predTs.slice(1)];
-        }
-        if (allPts.length < 2) continue;
-
-        const pos = lerp(allPts, allTs, Math.min(ts, allTs[allTs.length - 1]));
-        const prevT = Math.max(allTs[0], ts - 0.1);
-        const prevPos = lerp(allPts, allTs, prevT);
-        if (!pos || !prevPos) continue;
-
-        const dt = 0.1;
-        const spd = Math.sqrt((pos[0] - prevPos[0]) ** 2 + (pos[2] - prevPos[2]) ** 2) / dt;
-        const ht = pos[1];
-        const angle = Math.atan2(pos[2] - prevPos[2], pos[0] - prevPos[0]) * 180 / Math.PI;
-
-        const bolds = container.querySelectorAll('b');
-        if (bolds.length >= 3) {
-            bolds[0].textContent = spd.toFixed(1) + ' m/s';
-            bolds[1].textContent = ht.toFixed(1) + ' m';
-            bolds[2].textContent = angle.toFixed(0) + '°';
-        }
-    }
+function updateSummary() {
+    const hint = $('confidenceHint');
+    hint.textContent = lastRequest && lastRequest !== requestKey()
+        ? '参数已更改，图中仍为上次结果。请重新预测。'
+        : hint.dataset.summary || '';
 }
 
-// ═══════════════════════════ 进度条拖拽 ═══════════════════════════
-const animProgress = document.getElementById('animProgress');
-if (animProgress) {
-    animProgress.addEventListener('input', () => {
-        if (animActive) pauseAnim();
-        calcRange();
-        const pct = parseFloat(animProgress.value) / 100;
-        const duration = animRange.end - animRange.start;
-        animElapsed = pct * duration;
-        const ts = animRange.start + animElapsed;
-        document.getElementById('animTimeLabel').textContent = ts.toFixed(1) + 's';
-        updateStats(ts);
-
-        // 首次拖拽时创建球体
-        if (Object.keys(movingSpheres).length === 0) {
-            const ids = new Set();
-            for (const id in predictedData) ids.add(id);
-            for (const [id, d] of Object.entries(detectionMethods)) {
-                if (d.visible && d.points?.length >= 2) ids.add(id);
-            }
-            for (const id of ids) {
-                const color = detectionMethods[id]?.color || '#fff';
-                const sphere = makeGlowSphere(color);
-                scene.add(sphere);
-                movingSpheres[id] = sphere;
-            }
-        }
-
-        for (const id in movingSpheres) {
-            const data = detectionMethods[id];
-            const s = movingSpheres[id];
-            if (!s) continue;
-            const histPts = data?.points, histTs = data?.timestamps;
-            if (histPts?.length && histTs?.length && ts <= histTs[histTs.length-1]) {
-                const pos = lerp(histPts, histTs, ts);
-                if (pos) { s.position.set(pos[0], pos[1], pos[2]); s.visible = true; continue; }
-            }
-            const pred = predictedData[id];
-            if (pred?.prediction?.length && pred?.pred_times?.length && ts <= pred.pred_times[pred.pred_times.length-1]) {
-                const pos = lerp(pred.prediction, pred.pred_times, ts);
-                if (pos) { s.position.set(pos[0], pos[1], pos[2]); s.visible = true; continue; }
-            }
-            s.visible = false;
-        }
-    });
-}
-
-// ═══════════════════════════ 初始化 ═══════════════════════════
-
-/** 预测与重建联动: 默认预测重建后的综合轨迹，并显示其来源与预测视界 */
-function initPipelineHint() {
-    const syn = detectionMethods.synthetic;
-    const select = document.getElementById('predictPlatform');
-    const status = document.getElementById('reconStatus');
-    if (syn && (syn.points || []).length >= 2 && select) {
-        select.value = 'synthetic';
-        if (status) {
-            const p = syn.pipeline;
-            if (p) {
-                const health = (p.fusion && p.fusion.health) || {};
-                const rec = p.reconstruction || {};
-                status.innerHTML = '综合轨迹来自 ' + Object.keys(health).length + ' 路传感器重建 · '
-                    + syn.points.length + ' 帧 · 平均不确定度 '
-                    + (rec.mean_sigma != null ? Number(rec.mean_sigma).toFixed(2) + ' m' : '—');
-            } else {
-                status.textContent = '综合轨迹：' + syn.points.length + ' 点';
-            }
-        }
+function updateOptions() {
+    updateSummary();
+    $('numPointsLabel').textContent = slider.value;
+    const ratio = (slider.value - slider.min) / (slider.max - slider.min);
+    slider.style.setProperty('--progress', (ratio || 0) * 100 + '%');
+    $('horizonHint').textContent = stepInput.validity.valid
+        ? (Number(slider.value) * Number(stepInput.value)).toFixed(2) + ' s' : '—';
+    const m = detectionMethods[platform.value];
+    if (!m) {
+        $('reconStatus').textContent = '按最晚观测时刻对齐各平台';
+    } else {
+        const health = m.pipeline?.fusion?.health;
+        const sigma = m.pipeline?.reconstruction?.mean_sigma;
+        $('reconStatus').textContent = (health ? Object.keys(health).length + ' 路重建 · ' : '')
+            + m.points.length + ' 帧' + (sigma != null ? ' · 平均不确定度 ' + sigma.toFixed(2) + ' m' : '')
+            + (!m.visible ? ' · 当前已隐藏' : '');
     }
-
-    const slider = document.getElementById('numPointsSlider');
-    const step = document.getElementById('timeStep');
-    const hint = document.getElementById('horizonHint');
-
-    // 预测参数本地记忆：刷新页面不回到默认点数/步长
-    const savedPoints = localStorage.getItem('pred.numPoints');
-    const savedStep = localStorage.getItem('pred.timeStep');
-    if (slider && savedPoints) {
-        slider.value = savedPoints;
-        const label = document.getElementById('numPointsLabel');
-        if (label) label.textContent = savedPoints;
-    }
-    if (step && savedStep) step.value = savedStep;
-    const MODEL_HORIZON = 2.0;
-    const update = () => {
-        if (!hint) return;
-        const n = parseInt(slider.value, 10) || 0;
-        const dt = parseFloat(step.value) || 0;
-        const horizon = n * dt;
-        hint.innerHTML = '预测视界 = ' + n + ' 点 × ' + dt.toFixed(2) + ' s = ' + horizon.toFixed(1) + ' s'
-            + (horizon > MODEL_HORIZON
-                ? ' <span style="color:var(--text-tertiary);">（前 ' + MODEL_HORIZON.toFixed(0)
-                  + ' s 为模型预测，其后为运动模型外推）</span>'
-                : '');
-    };
-    if (slider) slider.addEventListener('input', () => {
+    try {
         localStorage.setItem('pred.numPoints', slider.value);
-    });
-    if (step) step.addEventListener('input', () => {
-        localStorage.setItem('pred.timeStep', step.value);
-    });
-    if (slider) slider.addEventListener('input', update);
-    if (step) step.addEventListener('input', update);
-    update();
+        if (stepInput.validity.valid) localStorage.setItem('pred.timeStep', stepInput.value);
+    } catch { /* 可在禁用存储的浏览器中使用 */ }
 }
 
-document.addEventListener('DOMContentLoaded', () => {
-    initViewer();
-    initPipelineHint();
-
-    document.getElementById('numPointsSlider').addEventListener('input', e => {
-        document.getElementById('numPointsLabel').textContent = e.target.value;
+async function init() {
+    $('predictBtn').disabled = true;
+    if (detectionMethods.synthetic?.points.length >= 2) platform.value = 'synthetic';
+    try {
+        slider.value = localStorage.getItem('pred.numPoints') || slider.value;
+        stepInput.value = localStorage.getItem('pred.timeStep') || stepInput.value;
+        if (!stepInput.validity.valid) stepInput.value = stepInput.defaultValue;
+    } catch { /* 使用页面默认值 */ }
+    restorePredictions();
+    updateOptions();
+    $('forecastForm').addEventListener('input', updateOptions);
+    $('forecastForm').addEventListener('submit', runPrediction);
+    $('playBtn').addEventListener('click', togglePlay);
+    $('fitBtn').addEventListener('click', fitCameraToData);
+    $('jumpBtn').addEventListener('click', () => {
+        pauseAnim();
+        seek(predictionStart - animRange.start);
     });
-
-    document.getElementById('predictBtn').addEventListener('click', runPrediction);
-
-    // 播放/停止
-    document.getElementById('playBtn').addEventListener('click', togglePlay);
-
-    // 倍速
-    document.getElementById('speedSelect').addEventListener('change', e => {
-        animSpeed = parseFloat(e.target.value);
+    $('animProgress').addEventListener('input', e => {
+        pauseAnim();
+        seek(Number(e.target.value) / 100 * (animRange.end - animRange.start));
     });
-});
+    $('speedSelect').addEventListener('change', e => animSpeed = Number(e.target.value));
+    try {
+        await initViewer();
+    } catch (error) {
+        console.warn(error);
+        controls = null;
+        $('fitBtn').disabled = true;
+        toast.warning('三维预览不可用，仍可预测并查看平台数据');
+    }
+    renderResults();
+    ready = true;
+    const empty = !Object.values(detectionMethods).some(m => m.points.length >= 2);
+    $('predictBtn').disabled = empty;
+    if (empty) {
+        $('reconStatus').textContent = '暂无有效轨迹，请先在数据页导入观测';
+        panels[0].open = true;
+    }
+}
+
+init();

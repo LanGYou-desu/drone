@@ -1,18 +1,27 @@
 {% extends "base.html" %}
 {% block title %}设置 — 鹰眼长空{% endblock %}
-{% from "icons.html" import icon_settings, icon_moon, icon_sun, icon_target, icon_predict, icon_brain %}
+{% from "icons.html" import settings_link, settings_nav, section_header, icon_settings, icon_moon, icon_target, icon_predict, icon_brain, icon_help, icon_save %}
 {% block content %}
 
-<div class="page" style="max-width:640px;margin:0 auto;">
+<div class="page indexed-page settings-page analysis-settings">
     <div class="page-header">
-        <h1>{{ icon_settings() }} 设置</h1>
-        <p>应用偏好与参数配置</p>
+        <h1>{{ icon_settings() }} 轨迹分析设置</h1>
+        {{ settings_link(5001, '检测设置') }}
+        <p>管理外观、平台显示、评分权重与预测模型</p>
     </div>
+    {% set sections = {
+        'appearance': (icon_moon, '外观'),
+        'platforms': (icon_target, '平台名称与颜色'),
+        'weights': (icon_predict, '捕捉时机评分权重'),
+        'kinflow': (icon_brain, 'KinFlow 预测模型'),
+        'about': (icon_help, '关于')
+    } %}
+    {{ settings_nav(sections) }}
 
     <!-- 外观 -->
-    <div class="card" style="margin-bottom:16px;">
-        <div class="card-header"><h3>外观</h3></div>
-        <div class="theme-toggle" onclick="toggleTheme()">
+    <div class="card" id="appearance">
+        {{ section_header(sections['appearance']) }}
+        <div class="theme-toggle" role="switch" tabindex="0" onclick="toggleTheme()">
             <div style="display:flex;align-items:center;gap:12px;flex:1;">
                 <span id="themeIcon">{{ icon_moon('1.2em') }}</span>
                 <div>
@@ -25,31 +34,31 @@
     </div>
 
     <!-- 平台名称与颜色 -->
-    <div class="card" style="margin-bottom:16px;">
-        <div class="card-header"><h3>{{ icon_target() }} 平台名称与颜色</h3></div>
+    <div class="card" id="platforms">
+        {{ section_header(sections['platforms']) }}
         <div id="platformSettings">
             {% for id, m in all_methods.items() %}
-            <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
-                <input type="checkbox" data-mid="{{ id }}" class="platform-enabled"
+            <div>
+                <input type="checkbox" data-mid="{{ id }}" class="platform-enabled" aria-label="启用{{ m.name }}"
                        {% if m.enabled|default(True) %}checked{% endif %}
-                       style="width:auto;flex-shrink:0;" title="启用">
-                <input type="color" value="{{ m.color }}" data-mid="{{ id }}" class="platform-color" style="width:32px;height:24px;border:none;border-radius:4px;cursor:pointer;padding:0;">
-                <input type="text" value="{{ m.name }}" data-mid="{{ id }}" data-field="name" class="platform-name" style="width:80px;padding:4px 8px;font-size:0.85rem;">
+                       title="启用">
+                <input type="color" value="{{ m.color }}" data-mid="{{ id }}" class="platform-color" aria-label="{{ m.name }}颜色" style="width:32px;height:24px;border:none;border-radius:4px;cursor:pointer;padding:0;">
+                <input type="text" value="{{ m.name }}" data-mid="{{ id }}" data-field="name" class="platform-name" aria-label="{{ m.name }}名称" style="padding:4px 8px;font-size:0.85rem;">
                 {% if id != 'synthetic' %}
                 <span style="font-size:0.75rem;color:var(--text-secondary);">权重</span>
                 <input type="range" min="0" max="3" step="0.1" value="{{ m.weight|default(1.0) }}"
-                       data-mid="{{ id }}" class="synth-slider" style="flex:1;margin:0;">
+                       data-mid="{{ id }}" class="synth-slider" aria-label="{{ m.name }}权重" style="flex:1;margin:0;">
                 <span style="width:30px;text-align:right;font-size:0.85rem;color:var(--text-primary);">{{ m.weight|default(1.0) }}</span>
                 {% endif %}
             </div>
             {% endfor %}
         </div>
-        <button class="btn btn-primary btn-sm" onclick="savePlatforms()" style="margin-top:8px;">保存平台设置</button>
+        <button class="btn btn-primary btn-sm" onclick="savePlatforms()" style="margin-top:8px;">{{ icon_save() }} 保存平台设置</button>
     </div>
 
     <!-- 捕捉时机评分权重 -->
-    <div class="card" style="margin-bottom:16px;">
-        <div class="card-header"><h3>{{ icon_predict() }} 捕捉时机评分权重</h3></div>
+    <div class="card" id="weights">
+        {{ section_header(sections['weights']) }}
         <p style="font-size:0.78rem;color:var(--text-secondary);margin-bottom:12px;">各项指标在最佳捕捉时机评分中的占比</p>
         <div id="captureWeights">
             {% for key, label, dotcolor in [('height','高度','#f85149'), ('speed','速度','#3fb950'), ('acceleration','加速度','#58a6ff'), ('curvature','曲率','#d29922')] %}
@@ -57,17 +66,17 @@
                 <span class="legend-dot" style="background:{{ dotcolor }};color:{{ dotcolor }};flex-shrink:0;"></span>
                 <span style="width:50px;font-size:0.85rem;">{{ label }}</span>
                 <input type="range" min="0" max="3" step="0.1" value="{{ capture_weights[key] }}"
-                       data-key="{{ key }}" class="capture-slider" style="flex:1;margin:0;">
+                       data-key="{{ key }}" class="capture-slider" aria-label="{{ label }}" style="flex:1;margin:0;">
                 <span class="capture-val" style="width:35px;text-align:right;font-size:0.85rem;">{{ capture_weights[key] }}</span>
             </div>
             {% endfor %}
         </div>
-        <button class="btn btn-primary btn-sm" onclick="saveCaptureWeights()" style="margin-top:8px;">保存捕捉权重</button>
+        <button class="btn btn-primary btn-sm" onclick="saveCaptureWeights()" style="margin-top:8px;">{{ icon_save() }} 保存捕捉权重</button>
     </div>
 
     <!-- KinFlow 预测模型 -->
-    <div class="card" style="margin-bottom:16px;">
-        <div class="card-header"><h3>{{ icon_brain() }} KinFlow 预测模型</h3></div>
+    <div class="card" id="kinflow">
+        {{ section_header(sections['kinflow']) }}
         <p style="font-size:0.78rem;color:var(--text-secondary);margin-bottom:14px;">
             KinFlow：学习式运动学先验 + 并行非自回归细化（连续时间编码器 → 运动学走廊 → 流匹配 → 可微物理投影）。
             权重缺失、模型禁用或推理异常时自动回退线性外推。
@@ -77,7 +86,7 @@
 
         <!-- 基本设置 -->
         <div style="font-size:0.8rem;font-weight:600;color:var(--text-secondary);margin-bottom:8px;text-transform:uppercase;letter-spacing:0.5px;">基本设置</div>
-        <div class="theme-toggle" style="margin-bottom:10px;" id="kinflowEnableRow">
+        <div class="theme-toggle" role="switch" tabindex="0" style="margin-bottom:10px;" id="kinflowEnableRow">
             <div style="display:flex;align-items:center;gap:12px;flex:1;">
                 <div>
                     <div style="font-weight:600;font-size:0.9rem;">启用 KinFlow 模型</div>
@@ -110,7 +119,7 @@
             <span style="min-width:70px;font-size:0.85rem;">{{ label }}</span>
             <input type="range" min="{{ minv }}" max="{{ maxv }}" step="{{ step }}"
                    value="{{ kf[key]|default(kdef[key]) }}"
-                   data-key="{{ key }}" class="kinflow-slider" style="flex:1;margin:0;">
+                   data-key="{{ key }}" class="kinflow-slider" aria-label="{{ label }}" style="flex:1;margin:0;">
             <span class="kinflow-val" style="min-width:36px;font-size:0.85rem;font-variant-numeric:tabular-nums;">
                 {{ kf[key]|default(kdef[key]) }}
             </span>
@@ -123,7 +132,7 @@
             <span style="min-width:70px;font-size:0.85rem;">Euler 步数</span>
             <input type="range" min="1" max="16" step="1"
                    value="{{ kf.n_euler_steps|default(4) }}"
-                   data-key="n_euler_steps" class="kinflow-slider" style="flex:1;margin:0;">
+                   data-key="n_euler_steps" class="kinflow-slider" aria-label="Euler 步数" style="flex:1;margin:0;">
             <span class="kinflow-val" style="min-width:36px;font-size:0.85rem;font-variant-numeric:tabular-nums;">
                 {{ kf.n_euler_steps|default(4) }}
             </span>
@@ -132,7 +141,7 @@
             <span style="min-width:70px;font-size:0.85rem;">起点噪声 σ</span>
             <input type="range" min="0" max="50" step="1"
                    value="{{ (kf.sigma|default(0) * 100)|round|int }}"
-                   data-key="sigma" class="kinflow-slider" style="flex:1;margin:0;">
+                   data-key="sigma" class="kinflow-slider" aria-label="起点噪声" style="flex:1;margin:0;">
             <span class="kinflow-val" style="min-width:36px;font-size:0.85rem;font-variant-numeric:tabular-nums;">
                 {{ "%.2f"|format(kf.sigma|default(0)) }}
             </span>
@@ -142,8 +151,8 @@
     </div>
 
     <!-- 关于 -->
-    <div class="card">
-        <div class="card-header"><h3>关于</h3></div>
+    <div class="card" id="about">
+        {{ section_header(sections['about']) }}
         <div style="font-size:0.85rem;color:var(--text-secondary);line-height:1.7;">
             <p><strong>鹰眼长空</strong></p>
             <p>基于多平台协同的低空无人机智能监测系统</p>
@@ -156,23 +165,53 @@
 
 {% block scripts %}
 <script>
+    async function saveSettings(url, data, name) {
+        const { toast } = await import('/static/js/common/toast.js');
+        try {
+            const response = await fetch(url, {
+                method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
+            });
+            const result = await response.json();
+            if (!result.success) throw new Error(result.error || '保存失败');
+            sessionStorage.removeItem('predictionRevision');
+            toast.success(name + '已保存');
+        } catch (error) { toast.error(error.message); }
+    }
+
     // Theme
     function updateThemeUI() {
         var theme = document.documentElement.getAttribute('data-theme') || 'dark';
         var isDark = theme === 'dark';
         document.getElementById('themeSwitch').classList.toggle('active', isDark);
-        document.getElementById('themeLabel').textContent = isDark ? '深色模式' : '浅色模式';
+        document.getElementById('themeLabel').textContent = (isDark ? '深色模式' : '浅色模式') + ' · 分析与检测共用';
         document.getElementById('themeIcon').innerHTML = isDark
             ? '<svg width="1.2em" height="1.2em" viewBox="0 0 16 16" fill="currentColor"><path d="M13.5 10.5A6 6 0 0 1 5.5 2.5 6 6 0 1 0 13.5 10.5z"/></svg>'
             : '<svg width="1.2em" height="1.2em" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><circle cx="8" cy="8" r="3.5"/><line x1="8" y1="1" x2="8" y2="3"/><line x1="8" y1="13" x2="8" y2="15"/><line x1="1" y1="8" x2="3" y2="8"/><line x1="13" y1="8" x2="15" y2="8"/><line x1="3" y1="3" x2="4.5" y2="4.5"/><line x1="11.5" y1="11.5" x2="13" y2="13"/><line x1="13" y1="3" x2="11.5" y2="4.5"/><line x1="4.5" y1="11.5" x2="3" y2="13"/></svg>';
     }
-    function toggleTheme() {
-        var next = (document.documentElement.getAttribute('data-theme')||'dark') === 'dark' ? 'light' : 'dark';
-        document.documentElement.setAttribute('data-theme', next);
-        localStorage.setItem('theme', next);
+    async function toggleTheme() {
+        const root = document.documentElement;
+        if (root.dataset.savingTheme) return;
+        const previous = root.dataset.theme;
+        const theme = previous === 'dark' ? 'light' : 'dark';
+        root.dataset.savingTheme = 'true';
+        root.dataset.theme = theme;
         updateThemeUI();
-        fetch('/api/theme', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({theme:next})}).catch(function(){});
+        try {
+            const response = await fetch('/api/theme', {
+                method: 'POST', headers: {'Content-Type':'application/json'},
+                body: JSON.stringify({theme}), keepalive: true
+            });
+            if (!response.ok || !(await response.json()).success) throw new Error();
+        } catch {
+            root.dataset.theme = previous;
+            updateThemeUI();
+            const { toast } = await import('/static/js/common/toast.js');
+            toast.error('主题保存失败，已恢复原设置');
+        } finally {
+            delete root.dataset.savingTheme;
+        }
     }
+    window.addEventListener('appearancechange', updateThemeUI);
 
     // Slider value display
     document.querySelectorAll('.synth-slider').forEach(s => {
@@ -188,21 +227,14 @@
         document.querySelectorAll('.platform-name').forEach(i => { data.names[i.dataset.mid] = i.value; });
         document.querySelectorAll('.platform-color').forEach(i => { data.colors[i.dataset.mid] = i.value; });
         document.querySelectorAll('.platform-enabled').forEach(cb => { data.enabled[cb.dataset.mid] = cb.checked; });
-        var resp = await fetch('/api/weights', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
-        var r = await resp.json();
-        if (r.success) { sessionStorage.clear(); location.reload(); } else alert('保存失败');
+        await saveSettings('/api/weights', data, '平台设置');
     }
-
-    // Save synthesis weights (same as savePlatforms)
-    async function saveSynthWeights() { savePlatforms(); }
 
     // Save capture weights
     async function saveCaptureWeights() {
         var weights = {};
         document.querySelectorAll('.capture-slider').forEach(s => { weights[s.dataset.key] = parseFloat(s.value); });
-        var resp = await fetch('/api/weights', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({capture_weights:weights})});
-        var r = await resp.json();
-        if (r.success) { sessionStorage.clear(); location.reload(); } else alert('保存失败');
+        await saveSettings('/api/weights', {capture_weights:weights}, '评分权重');
     }
 
     // KinFlow 模型开关
@@ -242,9 +274,7 @@
                 data[key] = parseFloat(s.value);
             }
         });
-        var resp = await fetch('/api/kinflow_model', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
-        var r = await resp.json();
-        if (r.success) { alert('预测模型设置已保存'); } else { alert('保存失败'); }
+        await saveSettings('/api/kinflow_model', data, '预测模型设置');
     }
     updateThemeUI();
 </script>

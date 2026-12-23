@@ -66,3 +66,11 @@ def _make_method(data: dict) -> dict:
     if 'weight' in data:
         result['weight'] = data['weight']
     return result
+
+
+def current_methods():
+    """每次请求固定一份轨迹，实时轨迹始终与磁盘平台数据隔离。"""
+    from flask import g, has_request_context
+    if has_request_context() and 'video_methods' in g:
+        return g.video_methods
+    return detection_methods

@@ -1,84 +1,57 @@
 {% extends "base.html" %}
 {% block title %}轨迹预测 — 鹰眼长空{% endblock %}
-{% from "icons.html" import icon_play, icon_pause, icon_lightning %}
+{% from "icons.html" import icon_lightning, icon_predict, icon_target, icon_end %}
+{% from "_viewer.html" import platform_stats, playback_controls %}
+{% block extra_css %}
+<link rel="stylesheet" href="/static/css/viewer.css?v={{ app_version }}">
+{% endblock %}
 {% block content %}
-
-<!-- 全屏 3D 视图 -->
-<div class="viewer-full" id="predictViewer"></div>
-<div class="tooltip" id="coordTooltip" style="display:none;"></div>
-
-<!-- 左上角：预测参数 -->
-<div class="overlay-panel" style="top:68px;left:20px;min-width:220px;">
-    <h3>预测参数</h3>
-    <div style="display:flex;flex-direction:column;gap:10px;">
-        <div>
-            <label>目标平台</label>
+<main id="prediction" class="trajectory-view">
+    <div class="viewer-full" id="predictViewer" aria-label="三维轨迹预览"></div>
+    <div class="tooltip" id="coordTooltip" style="display:none"></div>
+    <details class="overlay-panel options" open>
+        <summary>{{ icon_predict('18px') }} 轨迹预测</summary>
+        <form id="forecastForm">
+            <label for="predictPlatform">目标平台</label>
             <select id="predictPlatform">
                 <option value="all">所有平台</option>
                 {% for id, m in methods_data.items() %}
-                <option value="{{ id }}">{{ m.name }}</option>
+                <option value="{{ id }}" {% if m.points|length < 2 %}disabled{% endif %}>{{ m.name }}{% if id == 'synthetic' %}轨迹{% endif %}</option>
                 {% endfor %}
             </select>
-            <div id="reconStatus" style="font-size:0.72rem;color:var(--text-tertiary);margin-top:5px;line-height:1.5;"></div>
-        </div>
-        <div>
-            <label>预测点数: <strong id="numPointsLabel">{{ pred_settings.default_points }}</strong></label>
-            <input type="range" id="numPointsSlider"
-                   min="{{ pred_settings.min_points }}" max="{{ pred_settings.max_points }}"
-                   value="{{ pred_settings.default_points }}" step="1">
-        </div>
-        <div>
-            <label>时间步长 (秒)</label>
-            <input type="number" id="timeStep" value="{{ pred_settings.time_step }}" step="0.05" min="0.05" max="5">
-            <div id="horizonHint" style="font-size:0.72rem;color:var(--text-tertiary);margin-top:5px;"></div>
-            <div id="confidenceHint" style="font-size:0.72rem;color:var(--text-tertiary);margin-top:3px;"></div>
-        </div>
-        <button class="btn btn-primary" id="predictBtn">
-            {{ icon_lightning() }} 开始预测
-        </button>
-    </div>
-</div>
-
-<!-- 右上角：平台状态 -->
-<div class="overlay-panel" style="top:68px;right:20px;min-width:240px;">
-    <h3 style="cursor:pointer;user-select:none;" onclick="this.parentElement.classList.toggle('collapsed')">平台状态 <span class="collapse-arrow">▾</span></h3>
-    <div id="platformStats" class="panel-body">
-        {% for id, m in methods_data.items() %}
-        <div id="stat-{{ id }}" style="font-size:0.78rem;margin-bottom:8px;{% if not m.visible %}display:none;{% endif %}">
-            <div style="display:flex;align-items:center;gap:6px;margin-bottom:3px;">
-                <span class="legend-dot" style="background:{{ m.color }};color:{{ m.color }};"></span>
-                <strong>{{ m.name }}</strong>
-                <span style="color:var(--text-tertiary);font-size:0.68rem;">{{ m.points|length }}点</span>
+            <div id="reconStatus"></div>
+            <div class="step-row mode-row">
+                <label for="forecastMode">预测方式</label>
+                <select id="forecastMode">
+                    <option value="auto">自动 · KinFlow 优先</option>
+                    <option value="linear">线性外推</option>
+                </select>
             </div>
-            <div style="display:flex;gap:12px;padding-left:18px;color:var(--text-secondary);">
-                <span>v <b style="color:var(--text-primary);">--</b></span>
-                <span>h <b style="color:var(--text-primary);">--</b></span>
-                <span>p <b style="color:var(--text-primary);">--</b></span>
+            <label for="numPointsSlider">预测点数 <output id="numPointsLabel">{{ pred_settings.default_points }}</output></label>
+            <input type="range" id="numPointsSlider" min="{{ pred_settings.min_points }}"
+                   max="{{ pred_settings.max_points }}" value="{{ pred_settings.default_points }}" step="1">
+            <div class="step-row">
+                <label for="timeStep">时间步长（秒）</label>
+                <input type="number" id="timeStep" value="{{ pred_settings.time_step }}" step="any" min="0.05" max="5" required>
             </div>
-            <div id="pred-{{ id }}" style="padding-left:18px;font-size:0.7rem;color:var(--blue);display:none;"></div>
+            <div class="horizon">预测时长 <output id="horizonHint"></output></div>
+            <button class="btn btn-primary" id="predictBtn" type="submit">{{ icon_lightning() }} 开始预测</button>
+            <div id="confidenceHint" role="status"></div>
+        </form>
+    </details>
+    {{ platform_stats(methods_data, true) }}
+    <section class="overlay-panel playback" aria-label="轨迹回放">
+        <div class="play-tools">
+            <div class="legend">历史轨迹</div>
+            <div class="legend future">预测轨迹</div>
+            <button class="btn btn-ghost btn-sm" id="jumpBtn" disabled>{{ icon_end() }} 预测起点</button>
+            <button class="btn btn-ghost btn-sm" id="fitBtn">{{ icon_target() }} 全景</button>
         </div>
-        {% endfor %}
-    </div>
-</div>
-
-<!-- 底部中央：播放控制条 -->
-<div class="overlay-panel" style="bottom:28px;left:50%;transform:translateX(-50%);padding:10px 18px;">
-    <div style="display:flex;align-items:center;gap:10px;">
-        <button class="btn btn-primary btn-sm" id="playBtn" style="margin:0;width:auto;">
-            {{ icon_play() }} 播放
-        </button>
-        <select id="speedSelect" style="width:72px;margin:0;">
-            <option value="0.5">0.5×</option>
-            <option value="1" selected>1×</option>
-            <option value="2">2×</option>
-            <option value="4">4×</option>
-        </select>
-        <span id="animTimeLabel" style="font-size:0.75rem;color:var(--text-secondary);font-family:var(--mono);">0.0s</span>
-        <input type="range" id="animProgress" min="0" max="100" value="0" step="0.1" style="width:180px;margin:0;">
-        <span id="animEndLabel" style="font-size:0.75rem;color:var(--text-secondary);font-family:var(--mono);">0.0s</span>
-    </div>
-</div>
-
+        <div class="play-row">
+            {{ playback_controls('animProgress', 'animTimeLabel', 'animEndLabel') }}
+        </div>
+    </section>
+</main>
 {% endblock %}
 
 {% block scripts %}
@@ -94,7 +67,7 @@
 <script>
     window._PAGE_DATA_ = {
         methodsData: {{ methods_data | tojson }},
-        predSettings: {{ pred_settings | tojson }},
+        revision: {{ revision | tojson }},
         cameraSpeed: {{ camera_speed }},
         collab: {{ collab_config | tojson }},
         zone: {{ zone | tojson }}

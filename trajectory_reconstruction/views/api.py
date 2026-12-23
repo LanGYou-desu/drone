@@ -12,7 +12,7 @@
   POST /api/backup/delete       删除备份
 """
 import os
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, g, send_from_directory, redirect, make_response
 
 from trajectory_reconstruction.services import data_service, backup_service
 from trajectory_reconstruction.services.data_service import save_metadata
@@ -25,7 +25,7 @@ api_bp = Blueprint('api', __name__)
 
 @api_bp.route('/api/refresh_data', methods=['POST'])
 def refresh_data():
-    data_service.refresh_fact_data()
+    data_service.refresh_fact_data(keep_self=(request.get_json(silent=True) or {}).get('keep_self') is True)
     return jsonify({'success': True})
 
 
@@ -131,3 +131,48 @@ def synthesize():
                                   ('hz', 'gate_m', 'smooth_window', 'max_gap_s')}
     code = 200 if result.get('success') else 400
     return jsonify(result), code
+
+
+@api_bp.route('/api/video/trajectory')
+def video_trajectory():
+    meta = g.get('video')
+    if not meta:
+        return jsonify(source='platform')
+    payload = dict(meta)
+    if request.args.get('revision') != meta['revision']:
+        payload['methods'] = g.video_methods
+    return jsonify(payload), 200, {'Cache-Control': 'no-store'}
+
+
+@api_bp.route('/api/video/select')
+def select_video_source():
+    source = request.args.get('source', 'platform')
+    from video_records import RECORD_NAME
+    if source not in ('platform', 'video') and not (source.startswith('record-') and RECORD_NAME.fullmatch(source[7:])):
+        return jsonify(success=False, error='无效的轨迹来源'), 400
+    target = request.args.get('next', '/')
+    if target not in ('/', '/data', '/predict', '/analysis/', '/ai'):
+        target = '/'
+    response = make_response(redirect(target))
+    response.set_cookie('trajectory_source', source, max_age=86400 * 30, samesite='Lax')
+    return response
+
+
+@api_bp.route('/api/video/archive', methods=['POST'])
+def archive_video():
+    from video_records import archive_response
+    return archive_response()
+
+
+@api_bp.route('/api/video/records/<name>')
+def download_video_record(name):
+    from video_records import ROOT, RECORD_NAME
+    if not RECORD_NAME.fullmatch(name):
+        return jsonify(error="无效的轨迹名称"), 400
+    return send_from_directory(ROOT / 'recordings', name + '.npz', as_attachment=True)
+
+
+@api_bp.route('/api/video/records')
+def video_records_list():
+    import video_records
+    return jsonify(records=list(video_records.recordings()))

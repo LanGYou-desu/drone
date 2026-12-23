@@ -13,6 +13,9 @@
 import json
 import os
 import shutil
+import tempfile
+import time
+from contextlib import contextmanager
 import numpy as np
 from datetime import datetime
 from typing import Optional
@@ -114,51 +117,77 @@ def backup_existing_fact(
     return backup_path
 
 
+@contextmanager
+def atomic_output(path):
+    """在同一目录写临时文件，避免另一进程读到半份内容。"""
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as fh:
+        try:
+            yield fh
+            fh.close()
+            for attempt in range(4):
+                try:
+                    os.replace(fh.name, path)
+                    break
+                except PermissionError:
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.02)
+        finally:
+            fh.close()
+            if os.path.exists(fh.name):
+                os.unlink(fh.name)
+
+
+def publish_video(session):
+    track = session.primary
+    data = {
+        "session_id": session.session_id, "platform_id": session.platform_id,
+        "status": session.status.value, "updated": time.time(),
+        "group_id": session.group_id or session.session_id,
+        "track_id": track.track_id if track else None,
+        "points": track.positions[-600:] if track else [],
+        "timestamps": track.timestamps_3d[-600:] if track else [],
+    }
+    live_dir = os.path.join(PROJECT_ROOT, "data", "live")
+    with atomic_output(os.path.join(live_dir, f"{session.platform_id}.json")) as fh:
+        fh.write(json.dumps(data, allow_nan=False).encode())
+    if not session.group_id:
+        with atomic_output(os.path.join(live_dir, "latest.json")) as fh:
+            fh.write(json.dumps(data, allow_nan=False).encode())
+    session.synced_points = len(data["points"])
+
+
+def select_live_sessions(sessions):
+    """原子切换本批输入，按会话 ID 过滤残留快照。"""
+    manifest = {s.platform_id: s.session_id for s in sessions}
+    with atomic_output(os.path.join(PROJECT_ROOT, "data", "live", "active.json")) as fh:
+        fh.write(json.dumps(manifest).encode())
+
+
 def tracks_to_dat(
     tracks: list,
     platform_id: str = "visible",
     output_dir: str = "data/fact/",
     auto_backup: bool = True,
 ) -> list[str]:
-    """
-    将双目融合后的 3D 轨迹合并写入一个 .npz 文件。
-    """
+    """只写入一条有真实双目定位结果的轨迹。"""
+    track = max(tracks, key=lambda t: len(t.positions), default=None)
+    if not track or not track.positions:
+        raise ValueError("没有双目定位点，无法保存")
+    points = np.asarray(track.positions, dtype=float)
+    times = np.asarray(track.timestamps_3d, dtype=float)
+    if (points.shape != (len(times), 3) or not np.isfinite(points).all()
+            or not np.isfinite(times).all() or np.any(np.diff(times) <= 0)):
+        raise ValueError("三维坐标或时间戳异常")
     out = os.path.join(PROJECT_ROOT, output_dir)
-    os.makedirs(out, exist_ok=True)
-
-    filename = PLATFORM_FACT_MAP.get(platform_id, f"{platform_id}.npz")
-
-    # 自动备份（只备份即将覆盖的文件，用平台名标记）
+    filename = PLATFORM_FACT_MAP[platform_id]
     if auto_backup:
         backup_existing_fact(source_dir=output_dir, filenames=[filename], platform_id=platform_id)
     fpath = os.path.join(out, filename)
-
-    # 收集所有 track 的 (x, y, z, t) 点，按时序合并
-    # 使用 timestamps_3d 确保 3D 点与正确的时间戳对齐
-    # （timestamps_3d 与 positions 按索引一一对应，不受 2D 检测帧数影响）
-    all_points = []  # [(t, x, y, z), ...]
-    for track in tracks:
-        if not track.positions:
-            continue
-        for i, pos in enumerate(track.positions):
-            ts = track.timestamps_3d[i] if i < len(track.timestamps_3d) else 0.0
-            if len(pos) >= 3:
-                all_points.append((ts, pos[0], pos[1], pos[2]))
-
-    if not all_points:
-        # 双目未定位到 3D 点，降级写 2D
-        for track in tracks:
-            for i, xy in enumerate(track.positions_2d):
-                ts = track.timestamps[i] if i < len(track.timestamps) else 0.0
-                all_points.append((ts, xy[0], xy[1], 0.0))
-
-    # 按时序排序
-    all_points.sort(key=lambda p: p[0])
-    arr = np.array([[x, y, z] for _, x, y, z in all_points], dtype=np.float32)
-    t_arr = np.array([t for t, _, _, _ in all_points], dtype=np.float32)
-
-    np.savez(fpath, positions=arr, timestamps=t_arr)
-    print(f"[data_bridge] 合并写入 {fpath} ({len(all_points)} 个 3D 点)")
+    with atomic_output(fpath) as fh:
+        np.savez(fh, positions=points, timestamps=times)
 
     # 清理对应的旧 .dat 文件，避免格式迁移后数据重复
     dat_file = os.path.join(out, filename[:-4] + '.dat')
@@ -205,6 +234,6 @@ def notify_reconstruction():
     """通知重建模块刷新数据"""
     try:
         import requests
-        requests.post('http://127.0.0.1:5000/api/refresh_data', timeout=2)
+        requests.post('http://127.0.0.1:5000/api/refresh_data', json={'keep_self': True}, timeout=2)
     except Exception:
         pass  # 重建模块未运行，静默忽略

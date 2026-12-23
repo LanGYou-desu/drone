@@ -55,14 +55,18 @@ class ReconstructionResult:
         idx = list(range(m))
         if max_points and m > max_points:
             idx = np.linspace(0, m - 1, max_points).astype(int).tolist()
+        def coordinates(values):
+            return [[round(float(v), 4) for v in values[i]] if np.isfinite(values[i]).all()
+                    else [None, None, None] for i in idx]
+
         return {
             'times': [round(float(self.times[i]), 4) for i in idx],
-            'raw': [[round(float(v), 4) for v in self.raw[i]] for i in idx],
-            'points': [[round(float(v), 4) for v in self.points[i]] for i in idx],
+            'raw': coordinates(self.raw),
+            'points': coordinates(self.points),
             'filled': [bool(self.filled[i]) for i in idx],
             'outliers': [bool(self.outliers[i]) for i in idx],
             'confidence': [round(float(self.confidence[i]), 4) for i in idx],
-            'sigmas': [round(float(self.sigmas[i]), 4) for i in idx],
+            'sigmas': [round(float(self.sigmas[i]), 4) if np.isfinite(self.sigmas[i]) else None for i in idx],
             'speeds': [round(float(self.speeds[i]), 4) if np.isfinite(self.speeds[i]) else None for i in idx],
             'accelerations': [round(float(self.accelerations[i]), 4)
                               if np.isfinite(self.accelerations[i]) else None for i in idx],
@@ -272,7 +276,8 @@ def reconstruct(
 
     # 6) 质量指标
     obs = np.isfinite(raw).all(axis=1)
-    fit_resid = np.linalg.norm(points[obs] - raw[obs], axis=1) if obs.any() else np.zeros(0)
+    fit_mask = obs & finite
+    fit_resid = np.linalg.norm(points[fit_mask] - raw[fit_mask], axis=1)
     noise = float(np.sqrt(np.mean(fit_resid ** 2))) if len(fit_resid) else 0.0
     dt = float(np.median(np.diff(times))) if m > 1 else 0.0
     dv = np.abs(np.diff(speed))
